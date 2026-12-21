@@ -35,7 +35,8 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
     }
     let mut args_buf = vec![0u8; arg_max()];
     let mut procs = Vec::with_capacity(raw.len() / KINFO_PROC_SIZE);
-    for chunk in raw.chunks_exact(KINFO_PROC_SIZE) {
+    let (chunks, _) = raw.as_chunks::<KINFO_PROC_SIZE>();
+    for chunk in chunks {
         // SAFETY: chunk is exactly size_of::<kinfo_proc>() bytes and the type is plain data.
         let kp: kinfo_proc = unsafe { ptr::read_unaligned(chunk.as_ptr().cast()) };
         if kp.kp_proc.p_stat == SZOMB {
