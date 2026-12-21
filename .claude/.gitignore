@@ -1,0 +1,6 @@
+# Live boards are per session; only archived boards are committed.
+board/sessions/*
+!board/sessions/.gitkeep
+# Agent worktrees made by EnterWorktree
+worktrees/
+__pycache__/

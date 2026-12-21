@@ -1,0 +1,82 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/board_inject.py",
+            "timeout": 10,
+            "statusMessage": "Pointing agent at the board..."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/dedupe_verify.py",
+            "if": "Bash(cargo *)",
+            "timeout": 15,
+            "statusMessage": "Checking this was not already verified..."
+          },
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/dedupe_verify.py",
+            "if": "Bash(swift *)",
+            "timeout": 15,
+            "statusMessage": "Checking this was not already verified..."
+          },
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/dedupe_verify.py",
+            "if": "Bash(xcodebuild *)",
+            "timeout": 15,
+            "statusMessage": "Checking this was not already verified..."
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/tool_budget.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/board_write.py",
+            "timeout": 10,
+            "statusMessage": "Writing to the board..."
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/board_session.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "sh ${CLAUDE_PROJECT_DIR}/.claude/scripts/cloud-setup.sh",
+            "timeout": 600,
+            "statusMessage": "Fetching Rust dependencies for the cloud session..."
+          }
+        ]
+      }
+    ]
+  }
+}
