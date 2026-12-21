@@ -15,3 +15,6 @@ else is not a backlog item.
 ---
 
 ## Open
+
+### B? · `sudo` jobs show their real command under plain `tw ls`
+Under plain `tw ls`, `sudo npm install` shows as `sudo node · web-app`, and `sudo bash build.sh` is not listed at all (it cannot be told apart from `sudo -s`). Outcome wanted: both show as `npm install · web-app` / `build.sh · <project>` without the user typing `sudo tw ls`. macOS lets only root read a `sudo` process's arguments (xnu `bsd/kern/kern_sysctl.c` sysctl_procargsx effective-UID check), so this needs a root helper or the optional shell hook (`docs/DESIGN.md` section 4.6).

@@ -1,0 +1,8 @@
+[package]
+name = "tw"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tw-core = { path = "../tw-core" }
+tw-platform = { path = "../tw-platform" }

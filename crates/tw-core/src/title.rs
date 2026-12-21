@@ -1,0 +1,173 @@
+use std::path::Path;
+
+use crate::unwrap::Command;
+
+/// Script stems that say nothing without their folder.
+const GENERIC_STEMS: &[&str] = &["index", "main", "app", "server", "run", "start", "cli"];
+
+enum ArgKind {
+    Word,
+    Path,
+    Url,
+    Other,
+}
+
+fn arg_kind(arg: &str) -> ArgKind {
+    if arg.contains("://") {
+        ArgKind::Url
+    } else if arg.contains('/') {
+        ArgKind::Path
+    } else if !arg.is_empty()
+        && !arg.starts_with('-')
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:@+-".contains(c))
+    {
+        ArgKind::Word
+    } else {
+        ArgKind::Other
+    }
+}
+
+/// Last part of a path or URL, ignoring query, fragment and trailing slashes.
+fn last_part(arg: &str) -> Option<String> {
+    let end = arg.find(['?', '#']).unwrap_or(arg.len());
+    let last = arg[..end].trim_end_matches('/').rsplit('/').next()?;
+    (!last.is_empty()).then(|| last.to_string())
+}
+
+/// Picks the up-to-two words after a program name that say what it is doing.
+pub fn subcommand(args: &[String]) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        i += 1;
+        if arg.starts_with('-') {
+            if !arg.contains('=') {
+                i += 1;
+            }
+            continue;
+        }
+        match arg_kind(arg) {
+            ArgKind::Other => {}
+            ArgKind::Path | ArgKind::Url => {
+                if let Some(part) = last_part(arg) {
+                    words.push(part);
+                    return words;
+                }
+            }
+            ArgKind::Word => {
+                words.push(arg.to_string());
+                if let Some(next) = args.get(i) {
+                    if matches!(arg_kind(next), ArgKind::Word) {
+                        words.push(next.clone());
+                    }
+                }
+                return words;
+            }
+        }
+    }
+    words
+}
+
+/// Builds `program + subcommand · project` for a command.
+pub fn title(command: &Command, project: Option<&str>) -> String {
+    let head = match command {
+        Command::Plain { program, args } => {
+            let mut parts = vec![program.clone()];
+            parts.extend(subcommand(args));
+            parts.join(" ")
+        }
+        Command::Script { name, parent } => {
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
+            match parent {
+                Some(p) if GENERIC_STEMS.contains(&stem) => format!("{p}/{name}"),
+                _ => name.clone(),
+            }
+        }
+        Command::OneLiner(label) => label.clone(),
+        Command::Repl => String::new(),
+    };
+    match project {
+        Some(p) => format!("{head} · {p}"),
+        None => head,
+    }
+}
+
+/// Name of the git folder at or above `cwd`, else of `cwd` itself.
+pub fn project_name(cwd: &Path, has_git: &dyn Fn(&Path) -> bool) -> Option<String> {
+    let folder = cwd.ancestors().find(|a| has_git(a)).unwrap_or(cwd);
+    folder.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn plain(program: &str, args: &[&str]) -> Command {
+        Command::Plain {
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn required_examples() {
+        let p = Some("web-app");
+        assert_eq!(
+            title(&plain("npm", &["install"]), p),
+            "npm install · web-app"
+        );
+        assert_eq!(
+            title(&plain("npm", &["ci", "--legacy-peer-deps"]), p),
+            "npm ci · web-app"
+        );
+        assert_eq!(
+            title(&plain("docker", &["compose", "up", "-d"]), Some("api")),
+            "docker compose up · api"
+        );
+        assert_eq!(
+            title(
+                &plain(
+                    "curl",
+                    &["-H", "Authorization: Bearer x", "https://x.com/data.json"]
+                ),
+                Some("api")
+            ),
+            "curl data.json · api"
+        );
+        assert_eq!(title(&plain("sudo node", &[]), p), "sudo node · web-app");
+        assert_eq!(title(&plain("make", &[]), None), "make");
+    }
+
+    #[test]
+    fn scripts_and_generic_stems() {
+        let script = |n: &str, p: Option<&str>| Command::Script {
+            name: n.into(),
+            parent: p.map(String::from),
+        };
+        assert_eq!(
+            title(&script("scrape.py", None), Some("scraper")),
+            "scrape.py · scraper"
+        );
+        assert_eq!(
+            title(&script("index.js", Some("dist")), None),
+            "dist/index.js"
+        );
+        assert_eq!(title(&script("index.js", None), None), "index.js");
+    }
+
+    #[test]
+    fn project_walks_to_git_root() {
+        let has_git = |p: &Path| p == Path::new("/w/web-app");
+        let cwd = PathBuf::from("/w/web-app/src/lib");
+        assert_eq!(project_name(&cwd, &has_git).as_deref(), Some("web-app"));
+        assert_eq!(
+            project_name(Path::new("/tmp/x"), &|_| false).as_deref(),
+            Some("x")
+        );
+        assert_eq!(project_name(Path::new("/"), &|_| false), None);
+    }
+}
