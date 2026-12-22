@@ -93,7 +93,13 @@ def main():
     fingerprint = source_fingerprint(project_dir)
     command_id = hashlib.sha256(command.encode("utf-8")).hexdigest()[:16]
 
-    if seen.get(command_id) == fingerprint:
+    tool_use_id = payload.get("tool_use_id")
+    entry = seen.get(command_id)
+    if isinstance(entry, str):
+        entry = {"fingerprint": entry, "tool_use_id": None}
+    same_call = tool_use_id is not None and entry is not None and entry.get("tool_use_id") == tool_use_id
+
+    if entry is not None and entry.get("fingerprint") == fingerprint and not same_call:
         print(json.dumps({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -109,7 +115,7 @@ def main():
         }))
         return
 
-    seen[command_id] = fingerprint
+    seen[command_id] = {"fingerprint": fingerprint, "tool_use_id": tool_use_id}
     try:
         with open(state_path, "w") as handle:
             json.dump(seen, handle)
