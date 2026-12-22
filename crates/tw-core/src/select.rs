@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use crate::ignore::{is_editor_or_pager, is_ignored};
+use crate::ignore::{is_editor_or_pager, is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
 use crate::title::{project_name, title};
 use crate::unwrap::{is_interactive_shell, program_name, unwrap, Command};
@@ -183,7 +183,7 @@ pub fn select_jobs(
         // Step 6: ignore list and REPLs.
         let command = real_command(leader, &tree);
         let ignored = match &command {
-            Command::Plain { program, .. } => is_ignored(program),
+            Command::Plain { program, args } => is_ignored(program) || is_tw_top(program, args),
             Command::Script { name, .. } => is_ignored(name),
             Command::Repl => true,
             _ => false,
@@ -408,6 +408,17 @@ mod tests {
         assert_eq!(pick_user(0, 0, Some("501")), 501);
         assert_eq!(pick_user(0, 0, None), 0);
         assert_eq!(pick_user(501, 501, Some("7")), 501);
+    }
+
+    #[test]
+    fn tw_top_does_not_list_itself() {
+        let jobs = run(vec![shell(), proc(20, 10, 20, 900, "tw top", "tw")]);
+        assert!(jobs.is_empty());
+        let jobs = run(vec![
+            shell(),
+            proc(20, 10, 20, 900, "/usr/local/bin/tw top", "tw"),
+        ]);
+        assert!(jobs.is_empty());
     }
 
     #[test]
