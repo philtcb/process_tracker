@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-**Liveness (working / quiet / paused) has not yet run on a Mac.** It lives on the branch `claude/tw-liveness`. Everything below comes from reading the code, not from watching it run.
+**Liveness (working / quiet / paused) has passed its tests on a GitHub Mac, but nobody has tried it by hand yet, and real Ctrl-Z from a shell is untested.** It lives on the branch `claude/tw-liveness`. Everything below comes from reading the code.
 
 `tw` takes a photo of every process on your Mac, groups the ones in your terminals into jobs, throws out the ones that aren't real work and gives the rest readable names. `tw ls` prints that once. `tw top` retakes it about every second and compares it with the last one to see who's still moving.
 
@@ -94,7 +94,7 @@ Think of a gym buddy glancing over every second: did your rep count move since t
 
 ## Known limits
 
-- **Liveness is untested on a Mac.** In particular, whether a Ctrl-Z'd process really reports as stopped there, and whether the CPU readings come out right, are unconfirmed.
+- **Liveness is tested on a Mac only through automated tests.** They stop a job with a stop signal, not a real Ctrl-Z from a shell, so that path is unconfirmed.
 - **Quiet does not mean stuck.** A job waiting on the network or a server can be perfectly healthy and use almost nothing.
 - **Partly unreadable jobs can mislead.** Processes that can't be read are left out of the total (`tracker.rs:101`), so a busy root-owned process beside a readable idle one can show as quiet.
 - **A finishing child can cause a false "working".** Its whole lifetime of CPU lands on the parent at once, even though some was already counted (`macos.rs:159-163`).

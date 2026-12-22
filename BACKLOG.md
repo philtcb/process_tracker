@@ -27,3 +27,12 @@ On start, the first screen briefly says no jobs are running, because the first p
 
 ### B? · Job rows line up when a title has wide characters
 A title containing Chinese, Japanese or Korean characters or emoji pushes its row's columns out of line in `tw ls` and `tw top`, because column widths count characters, not display width (`crates/tw-core/src/view.rs:7-19`, `crates/tw-core/src/format.rs:15-34`).
+
+### B? · An idle `tw top` job doesn't flash "working" when a helper exits
+When an idle helper process of a job exits, macOS adds its whole lifetime CPU time to its parent at once, so the job shows `working` for one tick and its quiet counter restarts (`crates/tw-core/src/tracker.rs:65-77`).
+
+### B? · Partly root-owned jobs don't show "quiet" while busy
+In `sudo make | tee log` under plain `tw top`, only the readable processes (`tee`) are measured, so the job can show `quiet` while `make` works (`crates/tw-core/src/tracker.rs:98-102`). It should show `—` or `working`.
+
+### B? · A job stopped with Ctrl-Z in a just-opened shell still shows "paused"
+A job stopped with Ctrl-Z becomes a background group; if its shell started less than 1 second before the job, the shell-startup-helper rule drops it, so it vanishes instead of showing `paused` (`crates/tw-core/src/select.rs:225-231`). Rare.
