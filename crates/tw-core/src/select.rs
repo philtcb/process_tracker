@@ -21,6 +21,25 @@ pub struct Job {
     pub elapsed_secs: i64,
     pub tty: String,
     pub start_secs: i64,
+    pub key: JobKey,
+    /// The job's process group and everything below it, ordered by pid.
+    pub members: Vec<Member>,
+}
+
+/// Names a job across scans, even after its group leader exits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct JobKey {
+    pub tty_dev: i32,
+    pub pgid: i32,
+}
+
+/// One process belonging to a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub pid: i32,
+    pub pgid: i32,
+    pub start_secs: i64,
+    pub stopped: bool,
 }
 
 /// The user whose jobs to list: `SUDO_UID` under root, else the real user.
@@ -128,6 +147,38 @@ fn real_command(leader: &ProcRecord, tree: &Tree) -> Command {
     }
 }
 
+/// Collects a job's process group and its descendants, leaving out other listed jobs.
+fn job_members(
+    procs: &[ProcRecord],
+    tree: &Tree,
+    job_pid: i32,
+    pgid: i32,
+    claimed: &HashMap<i32, i32>,
+) -> Vec<Member> {
+    let ours = |pid: i32| claimed.get(&pid).is_none_or(|owner| *owner == job_pid);
+    let mut stack: Vec<&ProcRecord> = procs
+        .iter()
+        .filter(|p| p.pgid == pgid && ours(p.pid))
+        .collect();
+    let mut seen: HashSet<i32> = stack.iter().map(|p| p.pid).collect();
+    let mut members = Vec::new();
+    while let Some(p) = stack.pop() {
+        members.push(Member {
+            pid: p.pid,
+            pgid: p.pgid,
+            start_secs: p.start_secs,
+            stopped: p.stopped,
+        });
+        for &child in tree.children.get(&p.pid).into_iter().flatten() {
+            if ours(child) && seen.insert(child) {
+                stack.extend(tree.by_pid.get(&child));
+            }
+        }
+    }
+    members.sort_by_key(|m| m.pid);
+    members
+}
+
 /// Picks the jobs in the user's terminals out of one snapshot, oldest first.
 pub fn select_jobs(
     snapshot: &Snapshot,
@@ -215,6 +266,7 @@ pub fn select_jobs(
         .flat_map(|g| g.members.iter().map(|m| (m.pid, g.leader.pid)))
         .collect();
     let mut jobs: Vec<Job> = Vec::new();
+    let mut listed: Vec<&Group> = Vec::new();
     for g in &groups {
         let nested = tree
             .ancestors(g.leader.pid)
@@ -242,7 +294,21 @@ pub fn select_jobs(
                 .map(|t| t.name.clone())
                 .unwrap_or_default(),
             start_secs: g.leader.start_secs,
+            key: JobKey {
+                tty_dev: g.leader.tty.as_ref().map_or(0, |t| t.dev),
+                pgid: g.leader.pgid,
+            },
+            members: Vec::new(),
         });
+        listed.push(g);
+    }
+    // Members are gathered last so they cannot change which jobs are listed.
+    let claimed: HashMap<i32, i32> = listed
+        .iter()
+        .flat_map(|g| g.members.iter().map(|m| (m.pid, g.leader.pid)))
+        .collect();
+    for job in &mut jobs {
+        job.members = job_members(&snapshot.procs, &tree, job.pid, job.key.pgid, &claimed);
     }
     jobs.sort_by_key(|j| (j.start_secs, j.pid));
     jobs
@@ -269,6 +335,7 @@ mod tests {
             argv: argv.split_whitespace().map(String::from).collect(),
             comm: comm.into(),
             cwd: Some(PathBuf::from("/w/web-app")),
+            stopped: false,
         }
     }
 
@@ -419,6 +486,47 @@ mod tests {
             proc(20, 10, 20, 900, "/usr/local/bin/tw top", "tw"),
         ]);
         assert!(jobs.is_empty());
+    }
+
+    #[test]
+    fn members_cover_the_group_and_descendants_but_not_other_jobs() {
+        let mut detached = proc(22, 21, 22, 999, "worker", "worker");
+        detached.tty = None;
+        let mut orphan = proc(23, 1, 20, 999, "tail -f x", "tail");
+        orphan.tty = None;
+        orphan.stopped = true;
+        let jobs = run(vec![
+            shell(),
+            proc(20, 10, 20, 900, "make", "make"),
+            proc(21, 20, 21, 999, "cc a.c", "cc"),
+            detached,
+            orphan,
+            proc(30, 10, 30, 900, "cargo build", "cargo"),
+        ]);
+        let pids: Vec<i32> = jobs[0].members.iter().map(|m| m.pid).collect();
+        assert_eq!(pids, [20, 21, 22, 23]);
+        assert_eq!(
+            jobs[0].key,
+            JobKey {
+                tty_dev: 7,
+                pgid: 20
+            }
+        );
+        assert_eq!(jobs[0].members[2].pgid, 22);
+        assert!(jobs[0].members[3].stopped);
+        assert_eq!(jobs[1].members.len(), 1);
+    }
+
+    #[test]
+    fn key_survives_the_leader_exiting() {
+        let jobs = run(vec![shell(), proc(21, 1, 20, 900, "node a.js", "node")]);
+        assert_eq!(
+            jobs[0].key,
+            JobKey {
+                tty_dev: 7,
+                pgid: 20
+            }
+        );
     }
 
     #[test]

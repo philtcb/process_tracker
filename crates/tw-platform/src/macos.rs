@@ -5,9 +5,10 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tw_core::{ProcRecord, Snapshot, Tty, NODEV};
+use tw_core::{ProcRecord, Snapshot, Tty, Usage, NODEV};
 
 use crate::kinfo::{kinfo_proc, KINFO_PROC_SIZE};
 use crate::procargs::parse_procargs2;
@@ -15,6 +16,8 @@ use crate::PlatformError;
 
 /// `p_stat` value of a zombie process.
 const SZOMB: i8 = 5;
+/// `p_stat` value of a stopped process.
+const SSTOP: i8 = 4;
 
 fn err(msg: &str) -> PlatformError {
     let os = std::io::Error::last_os_error();
@@ -134,7 +137,54 @@ fn record_from(kp: &kinfo_proc, args_buf: &mut [u8]) -> ProcRecord {
         argv: read_argv(pid, args_buf),
         comm: String::from_utf8_lossy(&comm_bytes[..comm_len]).into_owned(),
         cwd: read_cwd(pid),
+        stopped: kp.kp_proc.p_stat == SSTOP,
     }
+}
+
+/// Reads a pid's CPU time and disk writes; None when the kernel refuses.
+pub fn usage(pid: i32) -> Option<Usage> {
+    // SAFETY: an all-zero rusage_info_v2 is valid plain data.
+    let mut info: libc::rusage_info_v2 = unsafe { zeroed() };
+    // SAFETY: the flavor matches the struct the buffer points to.
+    let rc = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V2,
+            (&mut info as *mut libc::rusage_info_v2).cast(),
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let ticks = info
+        .ri_user_time
+        .saturating_add(info.ri_system_time)
+        .saturating_add(info.ri_child_user_time)
+        .saturating_add(info.ri_child_system_time);
+    Some(Usage {
+        cpu_ns: ticks_to_ns(ticks),
+        bytes_written: info.ri_diskio_byteswritten,
+    })
+}
+
+/// The numerator and denominator that turn Mach time units into nanoseconds.
+#[allow(deprecated)]
+fn read_timebase() -> (u32, u32) {
+    let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: info is a valid output struct.
+    let rc = unsafe { libc::mach_timebase_info(&mut info) };
+    if rc == 0 && info.denom != 0 {
+        (info.numer, info.denom)
+    } else {
+        (1, 1)
+    }
+}
+
+/// Converts Mach absolute time units to nanoseconds.
+fn ticks_to_ns(ticks: u64) -> u64 {
+    static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
+    let &(numer, denom) = TIMEBASE.get_or_init(read_timebase);
+    (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
 }
 
 /// Names a terminal device, or None for "no controlling terminal".

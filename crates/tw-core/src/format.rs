@@ -11,6 +11,15 @@ pub fn format_elapsed(secs: i64) -> String {
     }
 }
 
+/// Formats how long a job has been quiet: `47s`, `m:ss` or `h:mm:ss`.
+pub fn format_quiet(secs: i64) -> String {
+    if secs < 60 {
+        format!("{}s", secs.max(0))
+    } else {
+        format_elapsed(secs)
+    }
+}
+
 /// Renders jobs as aligned lines: title, elapsed, terminal.
 pub fn render_jobs(jobs: &[Job]) -> String {
     let rows: Vec<(&str, String, &str)> = jobs
@@ -46,6 +55,13 @@ mod tests {
     }
 
     #[test]
+    fn quiet_forms() {
+        assert_eq!(format_quiet(47), "47s");
+        assert_eq!(format_quiet(125), "2:05");
+        assert_eq!(format_quiet(3723), "1:02:03");
+    }
+
+    #[test]
     fn columns_align() {
         let job = |t: &str, e| Job {
             pid: 1,
@@ -53,6 +69,8 @@ mod tests {
             elapsed_secs: e,
             tty: "ttys003".into(),
             start_secs: 0,
+            key: Default::default(),
+            members: Vec::new(),
         };
         let out = render_jobs(&[job("npm install · web-app", 7), job("a.py", 754)]);
         let lines: Vec<&str> = out.lines().collect();
