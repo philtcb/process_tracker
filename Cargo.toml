@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/tw-core", "crates/tw-platform", "crates/tw"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"

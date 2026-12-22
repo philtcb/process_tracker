@@ -1,0 +1,9 @@
+[package]
+name = "tw"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+tw-core = { path = "../tw-core" }
+tw-platform = { path = "../tw-platform" }
