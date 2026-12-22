@@ -1,7 +1,12 @@
 #![cfg(target_os = "macos")]
 
+mod common;
+
+use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
+
+use common::{reparent, InTerminal};
 
 /// CPU time used so far by the calling thread.
 fn thread_cpu_time() -> Duration {
@@ -24,20 +29,34 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         std::env::var("SUDO_UID").ok().as_deref(),
     );
     let has_git = |dir: &Path| dir.join(".git").exists();
+    let busy = InTerminal::start(&["sh", "-c", "while :; do :; done"]);
+    let idle = InTerminal::start(&["sleep", "60"]);
+    let pids = [busy.pid, idle.pid];
+    std::thread::sleep(Duration::from_secs(6));
+    let reads = Cell::new(0);
+    let usage = |pid| {
+        let usage = tw_platform::usage(pid);
+        if usage.is_some() && pids.contains(&pid) {
+            reads.set(reads.get() + 1);
+        }
+        usage
+    };
     let mut tracker = tw_core::Tracker::default();
     let start = thread_cpu_time();
     for cycle in 0..CYCLES {
-        let snapshot = tw_platform::snapshot().expect("snapshot");
+        let mut snapshot = tw_platform::snapshot().expect("snapshot");
+        reparent(&mut snapshot, &pids);
         let jobs = tw_core::select_jobs(&snapshot, user, &has_git);
         let liveness = tracker.tick(
             Duration::from_secs(cycle.into()),
             snapshot.now_secs,
             &jobs,
-            tw_platform::usage,
+            usage,
         );
         std::hint::black_box(tw_core::top_lines(&jobs, &liveness, None, 120));
     }
     let average = (thread_cpu_time() - start) / CYCLES;
     println!("average CPU per refresh cycle: {average:?}");
+    assert_eq!(reads.get(), 2 * CYCLES, "both jobs' usage read every cycle");
     assert!(average < Duration::from_millis(10), "{average:?} per cycle");
 }
