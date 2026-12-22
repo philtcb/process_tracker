@@ -30,7 +30,7 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
 /// Takes a snapshot of every process on the machine.
 #[cfg(not(target_os = "macos"))]
 pub fn snapshot() -> Result<Snapshot, PlatformError> {
-    Err(PlatformError("tw ls supports macOS only".into()))
+    Err(PlatformError("tw supports macOS only".into()))
 }
 
 /// The real user ID of this process.

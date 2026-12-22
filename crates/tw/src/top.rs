@@ -1,0 +1,143 @@
+use std::io;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+use tw_core::Job;
+
+const TICK: Duration = Duration::from_secs(1);
+
+/// Runs the live view until the user quits.
+pub fn run() -> ExitCode {
+    // Fail before touching the screen where the platform is unsupported.
+    if let Err(e) = tw_platform::snapshot() {
+        eprintln!("tw: {e}");
+        return ExitCode::from(1);
+    }
+    let mut terminal = ratatui::init();
+    let result = event_loop(&mut terminal);
+    ratatui::restore();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tw: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// True for q, Esc or Ctrl-C.
+fn is_quit(key: &KeyEvent) -> bool {
+    key.kind != KeyEventKind::Release
+        && match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => true,
+            KeyCode::Char('c') => key.modifiers.contains(KeyModifiers::CONTROL),
+            _ => false,
+        }
+}
+
+/// Redraws on every tick, resize and key until a quit key arrives.
+fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut error: Option<String> = None;
+    let mut next_tick = Instant::now();
+    loop {
+        if Instant::now() >= next_tick {
+            match crate::current_jobs() {
+                Ok(j) => {
+                    jobs = j;
+                    error = None;
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
+            next_tick = Instant::now() + TICK;
+        }
+        terminal.draw(|frame| draw(frame, &jobs, error.as_deref()))?;
+        let wait = next_tick.saturating_duration_since(Instant::now());
+        if event::poll(wait)? {
+            if let Event::Key(key) = event::read()? {
+                if is_quit(&key) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// Draws the header and job rows, cut to the window.
+fn draw(frame: &mut Frame, jobs: &[Job], error: Option<&str>) {
+    let area = frame.area();
+    let lines: Vec<Line> = tw_core::top_lines(jobs, error, area.width as usize)
+        .into_iter()
+        .take(area.height as usize)
+        .map(Line::from)
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn job(title: &str, elapsed: i64) -> Job {
+        Job {
+            pid: 1,
+            title: title.into(),
+            elapsed_secs: elapsed,
+            tty: "ttys003".into(),
+            start_secs: 0,
+        }
+    }
+
+    fn screen(width: u16, height: u16, jobs: &[Job]) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, jobs, None)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn draws_header_and_rows() {
+        let rows = screen(40, 4, &[job("npm install", 7), job("a.py", 754)]);
+        assert_eq!(rows[0], "tw top · 2 jobs · q to quit");
+        assert_eq!(rows[1], "npm install   0:07  ttys003");
+        assert_eq!(rows[2], "a.py         12:34  ttys003");
+        assert_eq!(rows[3], "");
+    }
+
+    #[test]
+    fn empty_state_and_cut_off_rows() {
+        assert_eq!(screen(40, 2, &[])[1], "No jobs running in your terminals.");
+        let jobs = [job("a", 6), job("b", 7), job("c", 8)];
+        assert_eq!(screen(40, 2, &jobs).len(), 2);
+    }
+
+    #[test]
+    fn narrow_window_does_not_panic() {
+        for w in 1..12 {
+            screen(w, 3, &[job("npm install · web-app", 7)]);
+        }
+    }
+
+    #[test]
+    fn quit_keys() {
+        let key = |code, modifiers| KeyEvent::new(code, modifiers);
+        assert!(is_quit(&key(KeyCode::Char('q'), KeyModifiers::NONE)));
+        assert!(is_quit(&key(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(is_quit(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        assert!(!is_quit(&key(KeyCode::Char('c'), KeyModifiers::NONE)));
+    }
+}

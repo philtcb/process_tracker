@@ -47,9 +47,22 @@ pub fn is_ignored(program: &str) -> bool {
     IGNORED_NAMES.contains(&program) || IGNORED_PREFIXES.iter().any(|p| program.starts_with(p))
 }
 
+/// True for `tw top`, which must not list itself.
+pub fn is_tw_top(program: &str, args: &[String]) -> bool {
+    program == "tw" && args.first().is_some_and(|a| a == "top")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tw_top_is_recognised() {
+        assert!(is_tw_top("tw", &["top".to_string()]));
+        assert!(!is_tw_top("tw", &["ls".to_string()]));
+        assert!(!is_tw_top("tw", &[]));
+        assert!(!is_tw_top("twx", &["top".to_string()]));
+    }
 
     #[test]
     fn matches_names_and_prefixes() {
