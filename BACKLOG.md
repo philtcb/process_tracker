@@ -18,3 +18,12 @@ else is not a backlog item.
 
 ### B? · `sudo` jobs show their real command under plain `tw ls`
 Under plain `tw ls`, `sudo npm install` shows as `sudo node · web-app`, and `sudo bash build.sh` is not listed at all (it cannot be told apart from `sudo -s`). Outcome wanted: both show as `npm install · web-app` / `build.sh · <project>` without the user typing `sudo tw ls`. macOS lets only root read a `sudo` process's arguments (xnu `bsd/kern/kern_sysctl.c` sysctl_procargsx effective-UID check), so this needs a root helper or the optional shell hook (`docs/DESIGN.md` section 4.6).
+
+### B? · `tw top` gives a short error when its output isn't a terminal
+`tw top | cat` (or with output redirected) crashes with a panic message instead of a one-line `tw:` error and exit 1. `ratatui::init()` panics when stdout isn't a terminal (`crates/tw/src/top.rs:20`); `ratatui::try_init()` returns an error instead.
+
+### B? · `tw top` doesn't flash "No jobs" on start or show frozen rows after an error
+On start, the first screen briefly says no jobs are running, because the first process scan is thrown away (`crates/tw/src/top.rs:16`, `:44`). After a failed scan, the last rows stay on screen with frozen times next to the error (`crates/tw/src/top.rs:54`).
+
+### B? · Job rows line up when a title has wide characters
+A title containing Chinese, Japanese or Korean characters or emoji pushes its row's columns out of line in `tw ls` and `tw top`, because column widths count characters, not display width (`crates/tw-core/src/view.rs:7-19`, `crates/tw-core/src/format.rs:15-34`).
