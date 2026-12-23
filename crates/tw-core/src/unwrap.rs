@@ -7,6 +7,8 @@ pub enum Command {
     Script {
         name: String,
         parent: Option<String>,
+        /// What follows the script on the command line.
+        args: Vec<String>,
     },
     /// An inline program such as `python -c ...`.
     OneLiner(String),
@@ -144,7 +146,8 @@ enum Scan<'a> {
     OneLiner,
     /// Script followed by the arguments after the target flag, for `-m`.
     Target(&'a [String]),
-    Script(&'a String),
+    /// The script followed by its arguments.
+    Script(&'a [String]),
     Nothing,
 }
 
@@ -210,7 +213,10 @@ fn scan<'a>(rest: &'a [String], rules: &Rules) -> Scan<'a> {
             };
         }
         if a == "--" {
-            return rest.get(i + 1).map_or(Scan::Nothing, Scan::Script);
+            return match rest.get(i + 1) {
+                Some(_) => Scan::Script(&rest[i + 1..]),
+                None => Scan::Nothing,
+            };
         }
         if a == "-" {
             return Scan::Nothing;
@@ -219,7 +225,7 @@ fn scan<'a>(rest: &'a [String], rules: &Rules) -> Scan<'a> {
             i += if rules.value_flags.contains(&a) { 2 } else { 1 };
             continue;
         }
-        return Scan::Script(&rest[i]);
+        return Scan::Script(&rest[i..]);
     }
     Scan::Nothing
 }
@@ -243,8 +249,7 @@ fn classify(args: &[String]) -> Command {
     let from_scan = |found: Scan, label: String, module: bool| match found {
         Scan::OneLiner => Command::OneLiner(label),
         Scan::Target(t) if module => unwrap(t),
-        Scan::Target(t) => script_command(&t[0]),
-        Scan::Script(s) => script_command(s),
+        Scan::Target(t) | Scan::Script(t) => script_command(t),
         Scan::Nothing => Command::Repl,
     };
     match name.as_str() {
@@ -263,18 +268,15 @@ fn classify(args: &[String]) -> Command {
             _ => plain(),
         },
         "bun" => match scan(rest, &PLAIN_RULES) {
-            Scan::Script(s) if s == "run" => {
-                let after = &rest[rest.iter().position(|a| a == "run").unwrap_or(0) + 1..];
-                match scan(after, &PLAIN_RULES) {
-                    Scan::Script(s) if has_script_extension(s) => script_command(s),
-                    _ => plain(),
-                }
-            }
-            Scan::Script(s) if has_script_extension(s) => script_command(s),
+            Scan::Script(s) if s[0] == "run" => match scan(&s[1..], &PLAIN_RULES) {
+                Scan::Script(s) if has_script_extension(&s[0]) => script_command(s),
+                _ => plain(),
+            },
+            Scan::Script(s) if has_script_extension(&s[0]) => script_command(s),
             _ => plain(),
         },
         "java" => match scan(rest, &JAVA_RULES) {
-            Scan::Target(t) => script_command(&t[0]),
+            Scan::Target(t) => script_command(t),
             Scan::Script(s) => class_command(s),
             _ => Command::Repl,
         },
@@ -287,25 +289,32 @@ fn has_script_extension(path: &str) -> bool {
         .is_some_and(|(_, ext)| SCRIPT_EXTENSIONS.contains(&ext))
 }
 
-/// A script path becomes its file name plus its parent folder.
-fn script_command(path: &str) -> Command {
+/// A script path becomes its file name and parent folder, keeping the arguments after it.
+fn script_command(argv: &[String]) -> Command {
+    let path = argv[0].as_str();
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let name = parts.last().copied().unwrap_or(path).to_string();
     let parent = (parts.len() > 1)
         .then(|| parts[parts.len() - 2])
         .filter(|p| *p != "." && *p != "..")
         .map(String::from);
-    Command::Script { name, parent }
+    Command::Script {
+        name,
+        parent,
+        args: argv[1..].to_vec(),
+    }
 }
 
 /// A fully qualified Java class becomes its simple name.
-fn class_command(class: &str) -> Command {
+fn class_command(argv: &[String]) -> Command {
+    let class = argv[0].as_str();
     if class.ends_with(".jar") || class.contains('/') {
-        return script_command(class);
+        return script_command(argv);
     }
     Command::Script {
         name: class.rsplit('.').next().unwrap_or(class).to_string(),
         parent: None,
+        args: argv[1..].to_vec(),
     }
 }
 
@@ -318,9 +327,14 @@ mod tests {
     }
 
     fn script(name: &str) -> Command {
+        script_with(name, "")
+    }
+
+    fn script_with(name: &str, args: &str) -> Command {
         Command::Script {
             name: name.into(),
             parent: None,
+            args: argv(args),
         }
     }
 
@@ -335,13 +349,14 @@ mod tests {
     fn python_script() {
         assert_eq!(
             unwrap(&argv("python3 scrape.py --pages 50")),
-            script("scrape.py")
+            script_with("scrape.py", "--pages 50")
         );
         assert_eq!(
             unwrap(&argv("/usr/bin/python3.11 -u a/b/job.py")),
             Command::Script {
                 name: "job.py".into(),
-                parent: Some("b".into())
+                parent: Some("b".into()),
+                args: Vec::new()
             }
         );
     }

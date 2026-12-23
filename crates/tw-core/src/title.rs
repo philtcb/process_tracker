@@ -79,12 +79,14 @@ pub fn title(command: &Command, project: Option<&str>) -> String {
             parts.extend(subcommand(args));
             parts.join(" ")
         }
-        Command::Script { name, parent } => {
+        Command::Script { name, parent, args } => {
             let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
-            match parent {
+            let mut parts = vec![match parent {
                 Some(p) if GENERIC_STEMS.contains(&stem) => format!("{p}/{name}"),
                 _ => name.clone(),
-            }
+            }];
+            parts.extend(subcommand(args));
+            parts.join(" ")
         }
         Command::OneLiner(label) => label.clone(),
         Command::Repl => String::new(),
@@ -104,6 +106,7 @@ pub fn project_name(cwd: &Path, has_git: &dyn Fn(&Path) -> bool) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unwrap::unwrap;
     use std::path::PathBuf;
 
     fn plain(program: &str, args: &[&str]) -> Command {
@@ -147,6 +150,7 @@ mod tests {
         let script = |n: &str, p: Option<&str>| Command::Script {
             name: n.into(),
             parent: p.map(String::from),
+            args: Vec::new(),
         };
         assert_eq!(
             title(&script("scrape.py", None), Some("scraper")),
@@ -157,6 +161,31 @@ mod tests {
             "dist/index.js"
         );
         assert_eq!(title(&script("index.js", None), None), "index.js");
+    }
+
+    #[test]
+    fn scripts_keep_their_subcommand() {
+        let cases = [
+            (
+                "ruby -W1 /opt/homebrew/Library/Homebrew/brew.rb upgrade",
+                "brew.rb upgrade",
+            ),
+            ("python3 manage.py runserver", "manage.py runserver"),
+            ("python3 scrape.py --pages 50", "scrape.py"),
+            ("node dist/index.js serve", "dist/index.js serve"),
+            ("python -m pytest -x tests/", "pytest"),
+            ("python -m pip install requests", "pip install requests"),
+            ("java -jar crawler.jar crawl all", "crawler.jar crawl all"),
+            ("java -cp lib com.x.Crawler crawl", "Crawler crawl"),
+            ("bun run build.ts prod", "build.ts prod"),
+            ("deno run -A main.ts serve", "main.ts serve"),
+            ("bash -- deploy.sh staging", "deploy.sh staging"),
+            ("python3 -c print(1) upgrade", "Python one-liner"),
+        ];
+        for (line, expected) in cases {
+            let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
+            assert_eq!(title(&unwrap(&argv), None), expected, "{line}");
+        }
     }
 
     #[test]
