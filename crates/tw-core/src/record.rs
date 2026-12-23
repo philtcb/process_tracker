@@ -23,6 +23,8 @@ pub struct ProcRecord {
     pub argv: Vec<String>,
     pub comm: String,
     pub cwd: Option<PathBuf>,
+    /// Suspended by a stop signal such as Ctrl-Z.
+    pub stopped: bool,
 }
 
 /// Every process on the machine plus the time the scan was taken.

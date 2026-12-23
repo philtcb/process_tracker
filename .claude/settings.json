@@ -18,21 +18,6 @@
           {
             "type": "command",
             "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/dedupe_verify.py",
-            "if": "Bash(cargo *)",
-            "timeout": 15,
-            "statusMessage": "Checking this was not already verified..."
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/dedupe_verify.py",
-            "if": "Bash(swift *)",
-            "timeout": 15,
-            "statusMessage": "Checking this was not already verified..."
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 ${CLAUDE_PROJECT_DIR}/.claude/hooks/dedupe_verify.py",
-            "if": "Bash(xcodebuild *)",
             "timeout": 15,
             "statusMessage": "Checking this was not already verified..."
           }

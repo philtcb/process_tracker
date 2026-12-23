@@ -1,0 +1,105 @@
+# How `tw ls`, `tw top` and liveness work
+
+## TL;DR
+
+**Liveness (working / quiet / paused) has passed its tests on a GitHub Mac, but nobody has tried it by hand yet, and real Ctrl-Z from a shell is untested.** It lives on the branch `claude/tw-liveness`. Everything below comes from reading the code.
+
+`tw` takes a photo of every process on your Mac, groups the ones in your terminals into jobs, throws out the ones that aren't real work and gives the rest readable names. `tw ls` prints that once. `tw top` retakes it about every second and compares it with the last one to see who's still moving.
+
+All paths are under `crates/`.
+
+## 1. Reading the process list
+
+This is the team photo: everyone on the court at one moment.
+
+- One system call (`sysctl`) returns every process (`tw-platform/src/macos.rs:54-96`). The list can grow while it's being read, so `tw` leaves spare room and makes up to 5 attempts (`macos.rs:72`, `:89-95`).
+- Zombies (finished processes not yet cleaned up) are skipped (`macos.rs:45-47`).
+- Each record holds the process ID, parent, user, process group, which group is in the terminal's foreground, terminal, start time, short name, and whether it's stopped (`macos.rs:129-141`).
+- The full command line and working folder are asked for one process at a time. If the system refuses, they're left empty (`macos.rs:214-259`). The command-line reply is one blob, which gets cut into separate arguments, leaving out environment variables (`tw-platform/src/procargs.rs:6-21`).
+- The Rust `libc` library lacks the layout of Apple's process record, so `tw` carries its own copy, with a compile-time size check (`tw-platform/src/kinfo.rs:123-134`).
+
+## 2. Finding jobs
+
+A "process group" is the squad the shell puts together for one command line. `npm install` and everything it starts usually play on one team.
+
+- Only your processes and whatever they started are kept (`tw-core/src/select.rs:190-195`). Under `sudo`, "you" means the person who ran `sudo` (`select.rs:46-52`).
+- Processes with a terminal are grouped by terminal and process group (`select.rs:197-203`).
+- The captain is the process whose ID matches the group ID. If it has left, the oldest member takes over (`select.rs:207-212`).
+- A shell sitting at a prompt isn't a job (`select.rs:214-222`). A shell running a script or `-c` command is (`tw-core/src/unwrap.rs:28-34`).
+- Shell startup helpers are dropped: not in the foreground, parent is a shell, and started within 1 second of it (`select.rs:224-232`).
+- A group started by another job's process is folded into that job, so you see the build and not every compiler under it (`select.rs:263-279`).
+- A job's full roster is its group plus all descendants, including ones with no terminal, minus anything belonging to another listed job (`select.rs:150-180`, `:305-312`).
+- Jobs are listed oldest first (`select.rs:313`).
+
+## 3. Unwrapping the real command
+
+Wrappers are the warm-up layers. Peel them off to see who's actually playing.
+
+- `sudo`, `env`, `time`, `nice`, `nohup`, `npx`, `uv run` and `poetry run` are removed along with their own flags (`unwrap.rs:36-98`).
+- For interpreters, the script matters more than the interpreter. Python, Node, Ruby, Perl, bash/sh/zsh, tsx, deno, bun and Java are each handled (`unwrap.rs:232-283`).
+- `python -m pytest` becomes `pytest` (`unwrap.rs:245`).
+- Inline code (`python -c ...`) is labelled "Python one-liner" (`unwrap.rs:244`, `:251`).
+- An interpreter with nothing to run is a prompt waiting for you to type, so it's not a job (`unwrap.rs:248`).
+- If the captain's command line can't be read (possible with `sudo`), `tw` looks at its earliest descendant with a different name (`select.rs:126-148`).
+
+## 4. Ignore rules
+
+Some things are running but aren't a workout, like sitting on the bench scrolling your phone.
+
+- Editors, pagers, `top`, database prompts, `ssh`, `tmux`, `claude` and similar are never jobs, nor is anything starting with `gitstatusd` (`tw-core/src/ignore.rs:2-33`).
+- The check uses the unwrapped name, so the real program is what gets judged (`select.rs:234-244`).
+- If any process in a group is an editor or pager, the whole group is dropped. That's why `git commit` with `vim` open doesn't show (`select.rs:246-255`).
+- `tw top` hides itself (`ignore.rs:51-53`).
+
+## 5. Titles
+
+The goal is a name you'd say out loud: `npm install · web-app`.
+
+- A program gets up to two meaningful words after it. Flags are skipped, and paths and web addresses shrink to their last part (`tw-core/src/title.rs:39-72`).
+- A script shows its file name. Vague names such as `index`, `main` or `server` get the folder too: `dist/index.js` (`title.rs:5-6`, `:82-87`).
+- The project is the nearest folder upward containing `.git`, otherwise the current folder (`title.rs:98-102`). If the job's folder can't be read, its parent's is used (`select.rs:280-285`).
+
+## 6. The 5-second rule
+
+No stats for a player who was on court for two seconds.
+
+A job is listed once the current time minus its captain's start time is at least 5 (`select.rs:9-10`, `:275-279`). Both times are whole seconds (`macos.rs:29-31`, `:136`), so the real cutoff lands somewhere between about 4 and 6 seconds.
+
+## 7. `tw ls` and the live refresh loop
+
+`tw ls` is one photo: read, pick jobs, print title, elapsed time and terminal (`tw/src/main.rs:22-51`, `tw-core/src/format.rs:23-43`).
+
+`tw top` is the same photo on repeat, like a metronome at roughly 60 BPM.
+
+- Each tick reads the processes, picks jobs and updates liveness. The next tick is set 1 second after that work finishes (`tw/src/top.rs:11`, `:50-61`).
+- Between ticks it waits for input. A key press or other terminal event wakes it and it redraws. `q`, Esc or Ctrl-C quits (`top.rs:32-40`, `:62-70`).
+- If a read fails, the error goes in the header and the previous rows stay up (`top.rs:52-59`, `tw-core/src/view.rs:40-46`).
+- Narrow windows shorten the title first, then cut the row if needed (`view.rs:66-80`). Rows that don't fit the height are left off (`top.rs:77-81`).
+
+## 8. Working, quiet or paused
+
+Think of a gym buddy glancing over every second: did your rep count move since the last look?
+
+**What gets measured.** For every process in the job, `tw` reads total CPU time, including finished child processes it has collected, and total bytes written to disk (`macos.rs:144-168`). CPU time arrives in Apple's internal clock units and is converted to nanoseconds (`macos.rs:183-188`).
+
+**Working** means that since the last tick the job wrote any bytes to disk, or used CPU worth at least 1% of the elapsed time, about 10 ms per second (`tw-core/src/tracker.rs:6-7`, `:56-71`). A process that started since the last tick counts in full (`tracker.rs:60-66`).
+
+**Quiet** means it did neither. The counter runs from the last time it worked, or from when `tw top` first saw it (`tracker.rs:106-118`).
+
+**Paused** means at least one of the job's process groups has every process stopped, as with Ctrl-Z (`tracker.rs:46-54`). It beats the other states (`tracker.rs:110-111`).
+
+**A dash** means nothing could be read, or this is the first look and there's nothing to compare with (`tracker.rs:112-113`, `view.rs:29`).
+
+`tw` remembers each job by terminal and process group. If the captain's process ID now has a different start time, it's a new player in an old jersey and the history resets (`tracker.rs:87-97`). Jobs that disappear are forgotten (`tracker.rs:84`). `tw ls` shows no liveness.
+
+## Known limits
+
+- **Liveness is tested on a Mac only through automated tests.** They stop a job with a stop signal, not a real Ctrl-Z from a shell, so that path is unconfirmed.
+- **Quiet does not mean stuck.** A job waiting on the network or a server can be perfectly healthy and use almost nothing.
+- **Partly unreadable jobs can mislead.** Processes that can't be read are left out of the total (`tracker.rs:101`), so a busy root-owned process beside a readable idle one can show as quiet.
+- **A finishing child can cause a false "working".** Its whole lifetime of CPU lands on the parent at once, even though some was already counted (`macos.rs:159-163`).
+- **Quiet time includes pauses.** After `fg`, an idle job's counter covers the time it was stopped (`tracker.rs:106-109`).
+- **Titles can lose a word.** A flag without `=` is assumed to take the next word as its value, so `npm --silent install` drops "install" (`title.rs:46-50`).
+- **Python's name is matched case-sensitively** (`unwrap.rs:227-230`). If a Mac install reports itself as `Python`, its script won't be unwrapped. Unverified which installs do this.
+- **The ignore list is fixed in the code** (`ignore.rs:2-37`).
+- **macOS only.** Elsewhere both commands report an error (`tw-platform/src/lib.rs:30-34`).

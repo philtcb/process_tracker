@@ -19,8 +19,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Takes a snapshot and picks the jobs in the user's terminals, oldest first.
-pub fn current_jobs() -> Result<Vec<tw_core::Job>, tw_platform::PlatformError> {
+/// Picks the jobs in the user's terminals, oldest first, with the time they were read.
+pub fn current_jobs() -> Result<(Vec<tw_core::Job>, i64), tw_platform::PlatformError> {
     let snapshot = tw_platform::snapshot()?;
     let sudo_uid = std::env::var("SUDO_UID").ok();
     let user = tw_core::pick_user(
@@ -29,13 +29,14 @@ pub fn current_jobs() -> Result<Vec<tw_core::Job>, tw_platform::PlatformError> {
         sudo_uid.as_deref(),
     );
     let has_git = |dir: &Path| dir.join(".git").exists();
-    Ok(tw_core::select_jobs(&snapshot, user, &has_git))
+    let jobs = tw_core::select_jobs(&snapshot, user, &has_git);
+    Ok((jobs, snapshot.now_secs))
 }
 
 /// Prints the jobs running in the user's terminals.
 fn list() -> ExitCode {
     let jobs = match current_jobs() {
-        Ok(jobs) => jobs,
+        Ok((jobs, _)) => jobs,
         Err(e) => {
             eprintln!("tw: {e}");
             return ExitCode::from(1);

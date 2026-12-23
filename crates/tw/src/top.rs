@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use tw_core::Job;
+use tw_core::{Job, Liveness, Tracker};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -42,12 +42,16 @@ fn is_quit(key: &KeyEvent) -> bool {
 /// Redraws on every tick, resize and key until a quit key arrives.
 fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut jobs: Vec<Job> = Vec::new();
+    let mut liveness: Vec<Liveness> = Vec::new();
+    let mut tracker = Tracker::default();
+    let started = Instant::now();
     let mut error: Option<String> = None;
     let mut next_tick = Instant::now();
     loop {
         if Instant::now() >= next_tick {
             match crate::current_jobs() {
-                Ok(j) => {
+                Ok((j, now_secs)) => {
+                    liveness = tracker.tick(started.elapsed(), now_secs, &j, tw_platform::usage);
                     jobs = j;
                     error = None;
                 }
@@ -55,7 +59,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             }
             next_tick = Instant::now() + TICK;
         }
-        terminal.draw(|frame| draw(frame, &jobs, error.as_deref()))?;
+        terminal.draw(|frame| draw(frame, &jobs, &liveness, error.as_deref()))?;
         let wait = next_tick.saturating_duration_since(Instant::now());
         if event::poll(wait)? {
             if let Event::Key(key) = event::read()? {
@@ -68,9 +72,9 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
 }
 
 /// Draws the header and job rows, cut to the window.
-fn draw(frame: &mut Frame, jobs: &[Job], error: Option<&str>) {
+fn draw(frame: &mut Frame, jobs: &[Job], liveness: &[Liveness], error: Option<&str>) {
     let area = frame.area();
-    let lines: Vec<Line> = tw_core::top_lines(jobs, error, area.width as usize)
+    let lines: Vec<Line> = tw_core::top_lines(jobs, liveness, error, area.width as usize)
         .into_iter()
         .take(area.height as usize)
         .map(Line::from)
@@ -91,12 +95,14 @@ mod tests {
             elapsed_secs: elapsed,
             tty: "ttys003".into(),
             start_secs: 0,
+            key: Default::default(),
+            members: Vec::new(),
         }
     }
 
     fn screen(width: u16, height: u16, jobs: &[Job]) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| draw(f, jobs, None)).unwrap();
+        terminal.draw(|f| draw(f, jobs, &[], None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| {
@@ -113,8 +119,8 @@ mod tests {
     fn draws_header_and_rows() {
         let rows = screen(40, 4, &[job("npm install", 7), job("a.py", 754)]);
         assert_eq!(rows[0], "tw top · 2 jobs · q to quit");
-        assert_eq!(rows[1], "npm install   0:07  ttys003");
-        assert_eq!(rows[2], "a.py         12:34  ttys003");
+        assert_eq!(rows[1], "npm install   0:07  —  ttys003");
+        assert_eq!(rows[2], "a.py         12:34  —  ttys003");
         assert_eq!(rows[3], "");
     }
 

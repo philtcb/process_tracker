@@ -7,7 +7,7 @@ mod procargs;
 
 use std::fmt;
 
-use tw_core::Snapshot;
+use tw_core::{Snapshot, Usage};
 
 /// A failure to read the process list.
 #[derive(Debug)]
@@ -31,6 +31,18 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
 #[cfg(not(target_os = "macos"))]
 pub fn snapshot() -> Result<Snapshot, PlatformError> {
     Err(PlatformError("tw supports macOS only".into()))
+}
+
+/// What one process has used so far; None when it cannot be read.
+#[cfg(target_os = "macos")]
+pub fn usage(pid: i32) -> Option<Usage> {
+    macos::usage(pid)
+}
+
+/// What one process has used so far; None when it cannot be read.
+#[cfg(not(target_os = "macos"))]
+pub fn usage(_pid: i32) -> Option<Usage> {
+    None
 }
 
 /// The real user ID of this process.
