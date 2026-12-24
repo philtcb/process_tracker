@@ -135,12 +135,25 @@ fn skip_flags<'a>(args: &'a [String], value_flags: &[&str]) -> &'a [String] {
             break;
         }
         if a.starts_with('-') && a.len() > 1 {
-            i += if value_flags.contains(&a) { 2 } else { 1 };
+            let takes_next = value_flags.contains(&a) || bunch_takes_next(a, value_flags);
+            i += if takes_next { 2 } else { 1 };
         } else {
             break;
         }
     }
     &args[i.min(args.len())..]
+}
+
+/// True for bunched flags such as `-Eu` whose value is the next argument, not `-uroot`.
+fn bunch_takes_next(arg: &str, value_flags: &[&str]) -> bool {
+    let Some(letters) = arg.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+        return false;
+    };
+    let first_value = letters.char_indices().find(|(_, c)| {
+        let short = format!("-{c}");
+        value_flags.contains(&short.as_str())
+    });
+    first_value.is_some_and(|(i, c)| i > 0 && i + c.len_utf8() == letters.len())
 }
 
 /// Skips leading `NAME=value` words.
@@ -412,6 +425,18 @@ mod tests {
             let line = format!("sudo {flag} x ls");
             assert_eq!(unwrap(&argv(&line)), plain("ls", ""), "{line}");
         }
+    }
+
+    #[test]
+    fn bunched_wrapper_flags_take_their_value() {
+        assert_eq!(unwrap(&argv("sudo -Eu bob make")), plain("make", ""));
+        assert_eq!(
+            unwrap(&argv("sudo -Hu bob pip install x")),
+            plain("pip", "install x")
+        );
+        assert_eq!(unwrap(&argv("sudo -uroot make")), plain("make", ""));
+        assert_eq!(unwrap(&argv("sudo -EH make")), plain("make", ""));
+        assert_eq!(unwrap(&argv("env -iu HOME make")), plain("make", ""));
     }
 
     #[test]
