@@ -64,6 +64,14 @@ window.SESSION = {
         { "id": "leftovers", "label": "Backlog leftovers", "from": "tw-mac", "status": "parked", "happened": "Seven non-blocking issues filed in BACKLOG.md, e.g. start-up flash, wide characters, tsx watch." }
       ]
     },
+    {
+      "n": 2,
+      "topic": "cpu-fix",
+      "tldr": "Checked PR #7 after GitHub's subscription notice: mergeable, no comments, CI still running.",
+      "found": [
+        { "text": "PR #7 can be merged cleanly, has no review comments, and its CI is in progress (Linux running, Mac queued)", "basis": "verified", "evidence": "GitHub API read of PR #7 and its check runs at head 31cfea4" }
+      ]
+    },
     // ADD NEW TURNS ABOVE THIS LINE (end every turn with a comma)
   ]
 };
