@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{reparent, InTerminal};
-use tw_core::{Job, Liveness, ProjectNames, StepTracker, Tracker};
+use tw_core::{Job, Liveness, StepTracker, Tracker};
 
 #[test]
 fn snapshot_contains_this_process() {
@@ -106,7 +106,6 @@ fn a_finished_step_stays_beside_the_running_ones() {
     let job = InTerminal::start(&["sh", "-c", "sleep 30 & sleep 30 & sleep 8; wait"]);
     let start = Instant::now();
     let mut tracker = StepTracker::default();
-    let mut projects = ProjectNames::default();
     let has_git = |d: &Path| d.join(".git").exists();
     let mut rows_at = |secs: u64| -> Vec<String> {
         std::thread::sleep(Duration::from_secs(secs).saturating_sub(start.elapsed()));
@@ -115,7 +114,7 @@ fn a_finished_step_stays_beside_the_running_ones() {
         let mut jobs = tw_core::select_jobs(&snap, tw_platform::real_uid(), &has_git);
         jobs.retain(|j| j.pid == job.pid);
         assert_eq!(jobs.len(), 1, "no job {}", job.pid);
-        let running = tw_core::build_steps(&snap, &jobs, &mut projects, &has_git);
+        let running = tw_core::build_steps(&snap, &jobs);
         let steps = tracker.tick(snap.now_secs, &jobs, running);
         tw_core::top_lines(&jobs, &[], &steps, None, 120, 40)
             .into_iter()

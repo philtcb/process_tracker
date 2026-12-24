@@ -50,8 +50,6 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     let mut remembered = 0;
     let mut tracker = tw_core::Tracker::default();
     let mut step_tracker = tw_core::StepTracker::default();
-    let mut projects = tw_core::ProjectNames::default();
-    let mut running_steps = 0;
     let start = thread_cpu_time();
     for cycle in 0..CYCLES {
         let (mut snapshot, stats) = tw_platform::snapshot_with_stats().expect("snapshot");
@@ -80,12 +78,20 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
             |pid| usage.get(&pid).copied(),
         );
         let before_steps = thread_cpu_time();
-        let running = tw_core::build_steps(&snapshot, &jobs, &mut projects, &has_git);
+        let running = tw_core::build_steps(&snapshot, &jobs);
         let steps = step_tracker.tick(snapshot.now_secs, &jobs, running);
-        running_steps += steps.iter().map(|s| s.running.len()).sum::<usize>();
         let before_lines = thread_cpu_time();
         std::hint::black_box(tw_core::top_lines(&jobs, &liveness, &steps, None, 120, 40));
         let done = thread_cpu_time();
+        let busy_steps = jobs
+            .iter()
+            .zip(&steps)
+            .find(|(job, _)| job.members.iter().any(|m| m.pid == busy.pid))
+            .map_or(0, |(_, s)| s.running.len());
+        assert!(
+            busy_steps >= 2,
+            "cycle {cycle}: the busy job has {busy_steps} steps"
+        );
 
         let snapshot_phases = [stats.list, stats.argv, stats.cwd, stats.tty]
             .map(|p| (Duration::from_nanos(p.cpu_ns), p.tried, p.succeeded));
@@ -133,9 +139,5 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     println!("other: {:?}", total.saturating_sub(measured) / CYCLES);
     println!("average CPU per refresh cycle: {average:?}");
     assert_eq!(reads, 2 * CYCLES, "both jobs' usage read every cycle");
-    assert!(
-        running_steps >= 2 * CYCLES as usize,
-        "the busy job's steps are built every cycle"
-    );
     assert!(average < Duration::from_millis(10), "{average:?} per cycle");
 }

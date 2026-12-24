@@ -72,7 +72,7 @@ struct Node {
     time: String,
     /// How many steps this entry stands for.
     count: usize,
-    project: Option<String>,
+    folder: Option<String>,
     children: Vec<Node>,
 }
 
@@ -132,7 +132,7 @@ fn running_nodes<'a>(
             } else {
                 Vec::new()
             };
-            let same_project = group.iter().all(|s| s.project == first.project);
+            let same_folder = group.iter().all(|s| s.folder == first.folder);
             Node {
                 done: Some(false),
                 title: match count {
@@ -141,7 +141,7 @@ fn running_nodes<'a>(
                 },
                 time: format_elapsed(first.elapsed_secs),
                 count,
-                project: first.project.clone().filter(|_| same_project),
+                folder: first.folder.clone().filter(|_| same_folder),
                 children,
             }
         })
@@ -169,7 +169,7 @@ fn job_nodes(steps: &JobSteps) -> Vec<Node> {
             },
             time: format_duration(f.secs),
             count: f.count,
-            project: f.project.clone(),
+            folder: f.folder.clone(),
             children: Vec::new(),
         });
     }
@@ -186,7 +186,7 @@ fn job_nodes(steps: &JobSteps) -> Vec<Node> {
             title: format!("✓ {older} earlier {noun}"),
             time: String::new(),
             count: older,
-            project: None,
+            folder: None,
             children: Vec::new(),
         });
     }
@@ -212,7 +212,7 @@ fn tree_rows(nodes: &[Node], indent: &str, rows: &mut Vec<Row>) {
         }
         let inner = format!("{indent}{}", if last { "   " } else { "│  " });
         let mut lines = vec![line];
-        if let Some(project) = &node.project {
+        if let Some(folder) = &node.folder {
             let link = if node.children.is_empty() {
                 ""
             } else {
@@ -220,7 +220,7 @@ fn tree_rows(nodes: &[Node], indent: &str, rows: &mut Vec<Row>) {
             };
             lines.push(vec![
                 segment(format!("{inner}{link}"), Style::Plain),
-                segment(project.clone(), Style::Dim),
+                segment(folder.clone(), Style::Dim),
             ]);
         }
         rows.push(Row {
@@ -426,7 +426,7 @@ mod tests {
             program: title.split(' ').next().unwrap().into(),
             title: title.into(),
             elapsed_secs: age,
-            project: None,
+            folder: None,
         }
     }
 
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn steps_are_joined_by_tree_lines_and_grouped() {
         let mut gyp = step(1, None, "node-gyp rebuild", 30);
-        gyp.project = Some("bcrypt".into());
+        gyp.folder = Some("bcrypt".into());
         let steps = JobSteps {
             running: vec![
                 gyp,

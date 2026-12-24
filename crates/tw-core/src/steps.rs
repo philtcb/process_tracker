@@ -1,12 +1,11 @@
 //! The commands running under each job, and the ones that have finished.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use crate::ignore::{is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
 use crate::select::{Job, JobKey, Tree};
-use crate::title::{project_name, title};
+use crate::title::title;
 use crate::unwrap::{program_name, strip_wrappers, unwrap, Command};
 
 /// Shells that only glue other commands together.
@@ -25,8 +24,8 @@ pub struct Step {
     pub program: String,
     pub title: String,
     pub elapsed_secs: i64,
-    /// The project of the step's folder, when that folder is not the job's.
-    pub project: Option<String>,
+    /// The name of the step's folder, when that folder is not the job's.
+    pub folder: Option<String>,
 }
 
 /// Finished steps of one job that ran the same program.
@@ -37,7 +36,7 @@ pub struct Finished {
     pub count: usize,
     /// How long the longest of them ran.
     pub secs: i64,
-    pub project: Option<String>,
+    pub folder: Option<String>,
     done_at: i64,
     newest_start: i64,
 }
@@ -51,7 +50,7 @@ impl Finished {
             title: title.into(),
             count,
             secs,
-            project: None,
+            folder: None,
             done_at: 0,
             newest_start: 0,
         }
@@ -64,21 +63,6 @@ pub struct JobSteps {
     pub running: Vec<Step>,
     /// Most recently finished first.
     pub finished: Vec<Finished>,
-}
-
-/// Remembers project names by folder so the disk is read once per folder.
-#[derive(Default)]
-pub struct ProjectNames(HashMap<PathBuf, Option<String>>);
-
-impl ProjectNames {
-    fn of(&mut self, dir: &Path, has_git: &dyn Fn(&Path) -> bool) -> Option<String> {
-        if let Some(name) = self.0.get(dir) {
-            return name.clone();
-        }
-        let name = project_name(dir, has_git);
-        self.0.insert(dir.to_path_buf(), name.clone());
-        name
-    }
 }
 
 /// What one process is running.
@@ -126,13 +110,7 @@ fn is_hidden(command: &Command) -> bool {
 }
 
 /// The steps of one job, parents before their children.
-fn job_steps(
-    tree: &Tree,
-    now_secs: i64,
-    job: &Job,
-    projects: &mut ProjectNames,
-    has_git: &dyn Fn(&Path) -> bool,
-) -> Vec<Step> {
+fn job_steps(tree: &Tree, now_secs: i64, job: &Job) -> Vec<Step> {
     let leader = tree.by_pid.get(&job.pid).copied();
     let job_program = leader.map(|p| running(p).program);
     let job_cwd = leader.and_then(|p| {
@@ -165,8 +143,10 @@ fn job_steps(
             nearest.insert(p.pid, parent);
             continue;
         }
-        let project = match (p.cwd.as_deref(), job_cwd) {
-            (Some(own), Some(job_dir)) if own != job_dir => projects.of(own, has_git),
+        let folder = match (p.cwd.as_deref(), job_cwd) {
+            (Some(own), Some(job_dir)) if own != job_dir => own
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
             _ => None,
         };
         let text = match found.command {
@@ -181,22 +161,17 @@ fn job_steps(
             program: found.program,
             title: text,
             elapsed_secs: (now_secs - p.start_secs).max(0),
-            project,
+            folder,
         });
     }
     steps
 }
 
 /// The running steps of each job, in job order.
-pub fn build_steps(
-    snapshot: &Snapshot,
-    jobs: &[Job],
-    projects: &mut ProjectNames,
-    has_git: &dyn Fn(&Path) -> bool,
-) -> Vec<Vec<Step>> {
+pub fn build_steps(snapshot: &Snapshot, jobs: &[Job]) -> Vec<Vec<Step>> {
     let tree = Tree::new(&snapshot.procs);
     jobs.iter()
-        .map(|job| job_steps(&tree, snapshot.now_secs, job, projects, has_git))
+        .map(|job| job_steps(&tree, snapshot.now_secs, job))
         .collect()
 }
 
@@ -222,8 +197,8 @@ impl Memory {
                 group.secs = group.secs.max(secs);
                 group.done_at = now_secs;
                 group.newest_start = group.newest_start.max(step.start_secs);
-                if group.project != step.project {
-                    group.project = None;
+                if group.folder != step.folder {
+                    group.folder = None;
                 }
             }
             None => {
@@ -232,7 +207,7 @@ impl Memory {
                     title: step.title,
                     count: 1,
                     secs,
-                    project: step.project,
+                    folder: step.folder,
                     done_at: now_secs,
                     newest_start: step.start_secs,
                 };
@@ -311,6 +286,7 @@ mod tests {
     use super::*;
     use crate::record::Tty;
     use crate::select::select_jobs;
+    use std::path::{Path, PathBuf};
 
     fn proc(pid: i32, ppid: i32, start: i64, argv: &str, comm: &str) -> ProcRecord {
         ProcRecord {
@@ -336,7 +312,7 @@ mod tests {
         procs.extend_from_slice(below);
         let snapshot = Snapshot { procs, now_secs };
         let jobs = select_jobs(&snapshot, 501, &|_| false);
-        let steps = build_steps(&snapshot, &jobs, &mut ProjectNames::default(), &|_| false);
+        let steps = build_steps(&snapshot, &jobs);
         (jobs, steps)
     }
 
@@ -420,12 +396,23 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_other_than_the_jobs_gives_its_project() {
+    fn a_folder_other_than_the_jobs_gives_its_name_even_inside_a_repo() {
         let mut child = proc(21, 20, 900, "node-gyp rebuild", "node-gyp");
         child.cwd = Some(PathBuf::from("/w/web-app/node_modules/bcrypt"));
-        let found = steps("npm install", &[child, proc(22, 20, 900, "cc a.c", "cc")]);
-        assert_eq!(found[0].project.as_deref(), Some("bcrypt"));
-        assert_eq!(found[1].project, None);
+        let procs = vec![
+            proc(10, 1, 0, "-zsh", "zsh"),
+            proc(20, 10, 900, "npm install", "npm"),
+            child,
+            proc(22, 20, 900, "cc a.c", "cc"),
+        ];
+        let snapshot = Snapshot {
+            procs,
+            now_secs: 1000,
+        };
+        let jobs = select_jobs(&snapshot, 501, &|p| p == Path::new("/w/web-app"));
+        let found = build_steps(&snapshot, &jobs).remove(0);
+        assert_eq!(found[0].folder.as_deref(), Some("bcrypt"));
+        assert_eq!(found[1].folder, None);
     }
 
     /// Scans at `now_secs` and feeds the result to the tracker.

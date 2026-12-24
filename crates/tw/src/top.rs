@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style as SpanStyle};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use tw_core::{Job, JobSteps, Liveness, ProjectNames, StepTracker, Style, StyledLine, Tracker};
+use tw_core::{Job, JobSteps, Liveness, StepTracker, Style, StyledLine, Tracker};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -47,7 +47,6 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut tracker = Tracker::default();
     let mut steps: Vec<JobSteps> = Vec::new();
     let mut step_tracker = StepTracker::default();
-    let mut projects = ProjectNames::default();
     let started = Instant::now();
     let mut error: Option<String> = None;
     let mut next_tick = Instant::now();
@@ -57,8 +56,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
                 Ok((j, snapshot)) => {
                     let now_secs = snapshot.now_secs;
                     liveness = tracker.tick(started.elapsed(), now_secs, &j, tw_platform::usage);
-                    let running =
-                        tw_core::build_steps(&snapshot, &j, &mut projects, &crate::has_git);
+                    let running = tw_core::build_steps(&snapshot, &j);
                     steps = step_tracker.tick(now_secs, &j, running);
                     jobs = j;
                     error = None;

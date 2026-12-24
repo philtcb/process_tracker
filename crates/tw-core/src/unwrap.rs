@@ -52,15 +52,36 @@ pub(crate) fn strip_wrappers(argv: &[String]) -> &[String] {
     args
 }
 
+/// The sudo flags whose value is the next argument.
+const SUDO_VALUE_FLAGS: &[&str] = &[
+    "-u",
+    "-g",
+    "-C",
+    "-h",
+    "-p",
+    "-r",
+    "-t",
+    "-U",
+    "-D",
+    "-R",
+    "-T",
+    "--user",
+    "--group",
+    "--host",
+    "--prompt",
+    "--close-from",
+    "--chdir",
+    "--role",
+    "--type",
+    "--command-timeout",
+    "--other-user",
+    "--chroot",
+];
+
 /// Returns what follows a wrapper and its own flags, or None if `name` is no wrapper.
 fn skip_wrapper<'a>(name: &str, rest: &'a [String]) -> Option<&'a [String]> {
     match name {
-        "sudo" => Some(skip_assignments(skip_flags(
-            rest,
-            &[
-                "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T",
-            ],
-        ))),
+        "sudo" => Some(skip_assignments(skip_flags(rest, SUDO_VALUE_FLAGS))),
         "env" => {
             let mut cur = rest;
             loop {
@@ -381,6 +402,16 @@ mod tests {
         assert_eq!(unwrap(&argv("poetry run pytest -x")), plain("pytest", "-x"));
         assert_eq!(unwrap(&argv("npx -y tsc --watch")), plain("tsc", "--watch"));
         assert_eq!(unwrap(&argv("sudo")), plain("sudo", ""));
+    }
+
+    #[test]
+    fn sudo_long_flags_take_their_values() {
+        assert_eq!(unwrap(&argv("sudo --user bob ls")), plain("ls", ""));
+        assert_eq!(unwrap(&argv("sudo --user=bob ls")), plain("ls", ""));
+        for flag in SUDO_VALUE_FLAGS.iter().filter(|f| f.starts_with("--")) {
+            let line = format!("sudo {flag} x ls");
+            assert_eq!(unwrap(&argv(&line)), plain("ls", ""), "{line}");
+        }
     }
 
     #[test]
