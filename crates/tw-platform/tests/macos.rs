@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{reparent, InTerminal};
-use tw_core::{Job, Liveness, Tracker};
+use tw_core::{Job, Liveness, ProjectNames, StepTracker, Tracker};
 
 #[test]
 fn snapshot_contains_this_process() {
@@ -99,4 +99,37 @@ fn work_done_by_a_child_makes_the_job_working() {
     tick(&mut tracker, start, [job.pid]);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(tick(&mut tracker, start, [job.pid]), [Liveness::Working]);
+}
+
+#[test]
+fn a_finished_step_stays_beside_the_running_ones() {
+    let job = InTerminal::start(&["sh", "-c", "sleep 30 & sleep 30 & sleep 8; wait"]);
+    let start = Instant::now();
+    let mut tracker = StepTracker::default();
+    let mut projects = ProjectNames::default();
+    let has_git = |d: &Path| d.join(".git").exists();
+    let mut rows_at = |secs: u64| -> Vec<String> {
+        std::thread::sleep(Duration::from_secs(secs).saturating_sub(start.elapsed()));
+        let mut snap = tw_platform::snapshot().expect("snapshot");
+        reparent(&mut snap, &[job.pid]);
+        let mut jobs = tw_core::select_jobs(&snap, tw_platform::real_uid(), &has_git);
+        jobs.retain(|j| j.pid == job.pid);
+        assert_eq!(jobs.len(), 1, "no job {}", job.pid);
+        let running = tw_core::build_steps(&snap, &jobs, &mut projects, &has_git);
+        let steps = tracker.tick(snap.now_secs, &jobs, running);
+        tw_core::top_lines(&jobs, &[], &steps, None, 120, 40)
+            .into_iter()
+            .skip(2)
+            .map(|line| line.into_iter().map(|s| s.text).collect())
+            .collect()
+    };
+
+    let early = rows_at(6);
+    assert_eq!(early.len(), 1, "{early:?}");
+    assert!(early[0].starts_with("└─ ▸ RUNNING sleep ×3 ("), "{early:?}");
+
+    let late = rows_at(10);
+    assert_eq!(late.len(), 2, "{late:?}");
+    assert!(late[0].starts_with("├─ ▸ RUNNING sleep ×2 ("), "{late:?}");
+    assert!(late[1].starts_with("└─ ✓ DONE sleep 8 ("), "{late:?}");
 }

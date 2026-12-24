@@ -1,0 +1,498 @@
+//! The commands running under each job, and the ones that have finished.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::ignore::{is_ignored, is_tw_top};
+use crate::record::{ProcRecord, Snapshot};
+use crate::select::{Job, JobKey, Tree};
+use crate::title::{project_name, title};
+use crate::unwrap::{program_name, strip_wrappers, unwrap, Command};
+
+/// Shells that only glue other commands together.
+const PLAIN_SHELLS: &[&str] = &["sh", "bash", "zsh"];
+/// Wrappers that are not a command of their own when nothing follows them.
+const BARE_WRAPPERS: &[&str] = &["sudo", "env", "time", "nice", "nohup", "npx"];
+
+/// One command running under a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub pid: i32,
+    pub start_secs: i64,
+    /// The step this one runs under; None when it runs directly under the job.
+    pub parent: Option<i32>,
+    /// What steps are grouped by: the program or script name.
+    pub program: String,
+    pub title: String,
+    pub elapsed_secs: i64,
+    /// The project of the step's folder, when that folder is not the job's.
+    pub project: Option<String>,
+}
+
+/// Finished steps of one job that ran the same program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finished {
+    pub program: String,
+    pub title: String,
+    pub count: usize,
+    /// How long the longest of them ran.
+    pub secs: i64,
+    pub project: Option<String>,
+    done_at: i64,
+    newest_start: i64,
+}
+
+#[cfg(test)]
+impl Finished {
+    /// A finished entry for drawing tests.
+    pub(crate) fn sample(title: &str, count: usize, secs: i64) -> Self {
+        Finished {
+            program: title.split(' ').next().unwrap_or(title).into(),
+            title: title.into(),
+            count,
+            secs,
+            project: None,
+            done_at: 0,
+            newest_start: 0,
+        }
+    }
+}
+
+/// Everything listed under one job.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobSteps {
+    pub running: Vec<Step>,
+    /// Most recently finished first.
+    pub finished: Vec<Finished>,
+}
+
+/// Remembers project names by folder so the disk is read once per folder.
+#[derive(Default)]
+pub struct ProjectNames(HashMap<PathBuf, Option<String>>);
+
+impl ProjectNames {
+    fn of(&mut self, dir: &Path, has_git: &dyn Fn(&Path) -> bool) -> Option<String> {
+        if let Some(name) = self.0.get(dir) {
+            return name.clone();
+        }
+        let name = project_name(dir, has_git);
+        self.0.insert(dir.to_path_buf(), name.clone());
+        name
+    }
+}
+
+/// What one process is running.
+struct Running {
+    command: Command,
+    program: String,
+    /// True for a plain shell or a wrapper with nothing to wrap.
+    glue: bool,
+}
+
+/// Reads a process's argv, falling back to its short name when argv is unreadable.
+fn running(p: &ProcRecord) -> Running {
+    let (command, name) = match strip_wrappers(&p.argv).first() {
+        Some(first) => (unwrap(&p.argv), program_name(first)),
+        None => {
+            let command = Command::Plain {
+                program: p.comm.clone(),
+                args: Vec::new(),
+            };
+            (command, p.comm.clone())
+        }
+    };
+    let shell = PLAIN_SHELLS.contains(&name.as_str())
+        && (p.argv.is_empty() || matches!(command, Command::OneLiner(_) | Command::Repl));
+    let glue = shell || BARE_WRAPPERS.contains(&name.as_str());
+    let program = match &command {
+        Command::Plain { program, .. } => program.clone(),
+        Command::Script { name, .. } => name.clone(),
+        Command::OneLiner(label) => label.clone(),
+        Command::Repl => name,
+    };
+    Running {
+        command,
+        program,
+        glue,
+    }
+}
+
+fn is_hidden(command: &Command) -> bool {
+    match command {
+        Command::Plain { program, args } => is_ignored(program) || is_tw_top(program, args),
+        Command::Script { name, .. } => is_ignored(name),
+        _ => false,
+    }
+}
+
+/// The steps of one job, parents before their children.
+fn job_steps(
+    tree: &Tree,
+    now_secs: i64,
+    job: &Job,
+    projects: &mut ProjectNames,
+    has_git: &dyn Fn(&Path) -> bool,
+) -> Vec<Step> {
+    let leader = tree.by_pid.get(&job.pid).copied();
+    let job_program = leader.map(|p| running(p).program);
+    let job_cwd = leader.and_then(|p| {
+        p.cwd
+            .as_deref()
+            .or_else(|| tree.by_pid.get(&p.ppid).and_then(|up| up.cwd.as_deref()))
+    });
+    let mut members: Vec<(&ProcRecord, Vec<&ProcRecord>)> = job
+        .members
+        .iter()
+        .filter(|m| m.pid != job.pid)
+        .filter_map(|m| tree.by_pid.get(&m.pid).copied())
+        .map(|p| (p, tree.ancestors(p.pid)))
+        .collect();
+    members.sort_by_key(|(p, above)| (above.len(), p.start_secs, p.pid));
+
+    let mut steps: Vec<Step> = Vec::new();
+    // For each member, the index of the step at or above it.
+    let mut nearest: HashMap<i32, Option<usize>> = HashMap::new();
+    for (p, above) in members {
+        let parent = above
+            .iter()
+            .find_map(|a| nearest.get(&a.pid))
+            .copied()
+            .flatten();
+        let found = running(p);
+        let repeats = job_program.as_ref() == Some(&found.program)
+            || parent.is_some_and(|i| steps[i].program == found.program);
+        if found.glue || repeats || is_hidden(&found.command) {
+            nearest.insert(p.pid, parent);
+            continue;
+        }
+        let project = match (p.cwd.as_deref(), job_cwd) {
+            (Some(own), Some(job_dir)) if own != job_dir => projects.of(own, has_git),
+            _ => None,
+        };
+        let text = match found.command {
+            Command::Repl => found.program.clone(),
+            ref command => title(command, None),
+        };
+        nearest.insert(p.pid, Some(steps.len()));
+        steps.push(Step {
+            pid: p.pid,
+            start_secs: p.start_secs,
+            parent: parent.map(|i| steps[i].pid),
+            program: found.program,
+            title: text,
+            elapsed_secs: (now_secs - p.start_secs).max(0),
+            project,
+        });
+    }
+    steps
+}
+
+/// The running steps of each job, in job order.
+pub fn build_steps(
+    snapshot: &Snapshot,
+    jobs: &[Job],
+    projects: &mut ProjectNames,
+    has_git: &dyn Fn(&Path) -> bool,
+) -> Vec<Vec<Step>> {
+    let tree = Tree::new(&snapshot.procs);
+    jobs.iter()
+        .map(|job| job_steps(&tree, snapshot.now_secs, job, projects, has_git))
+        .collect()
+}
+
+/// A process identity that a reused pid does not share.
+type ProcId = (i32, i64);
+
+/// What is remembered about one job's steps between ticks.
+#[derive(Default)]
+struct Memory {
+    leader_start: Option<i64>,
+    /// Steps still alive, with the last time each was seen.
+    seen: HashMap<ProcId, (Step, i64)>,
+    finished: HashMap<String, Finished>,
+}
+
+impl Memory {
+    /// Adds a step that has exited to the finished ones.
+    fn finish(&mut self, step: Step, last_seen: i64, now_secs: i64) {
+        let secs = (last_seen - step.start_secs).max(0);
+        match self.finished.get_mut(&step.program) {
+            Some(group) => {
+                group.count += 1;
+                group.secs = group.secs.max(secs);
+                group.done_at = now_secs;
+                group.newest_start = group.newest_start.max(step.start_secs);
+                if group.project != step.project {
+                    group.project = None;
+                }
+            }
+            None => {
+                let group = Finished {
+                    program: step.program.clone(),
+                    title: step.title,
+                    count: 1,
+                    secs,
+                    project: step.project,
+                    done_at: now_secs,
+                    newest_start: step.start_secs,
+                };
+                self.finished.insert(step.program, group);
+            }
+        }
+    }
+}
+
+/// Keeps finished steps listed for as long as their job is.
+#[derive(Default)]
+pub struct StepTracker {
+    jobs: HashMap<JobKey, Memory>,
+}
+
+impl StepTracker {
+    /// Takes each job's running steps and adds its finished ones, forgetting jobs no longer listed.
+    pub fn tick(&mut self, now_secs: i64, jobs: &[Job], steps: Vec<Vec<Step>>) -> Vec<JobSteps> {
+        let mut previous = std::mem::take(&mut self.jobs);
+        jobs.iter()
+            .zip(steps)
+            .map(|(job, running)| {
+                let leader_start = job
+                    .members
+                    .iter()
+                    .find(|m| m.pid == job.key.pgid)
+                    .map(|m| m.start_secs);
+                // A new start time on the leader's pid means the pid was reused.
+                let mut memory = previous
+                    .remove(&job.key)
+                    .filter(|p| {
+                        leader_start.is_none()
+                            || p.leader_start.is_none()
+                            || p.leader_start == leader_start
+                    })
+                    .unwrap_or_default();
+                memory.leader_start = leader_start.or(memory.leader_start);
+
+                let listed: HashSet<ProcId> =
+                    running.iter().map(|s| (s.pid, s.start_secs)).collect();
+                let alive: HashSet<ProcId> =
+                    job.members.iter().map(|m| (m.pid, m.start_secs)).collect();
+                for (id, (step, last_seen)) in std::mem::take(&mut memory.seen) {
+                    if listed.contains(&id) {
+                        continue;
+                    }
+                    if alive.contains(&id) {
+                        // Still running but not shown, so it has not finished yet.
+                        memory.seen.insert(id, (step, now_secs));
+                    } else {
+                        memory.finish(step, last_seen, now_secs);
+                    }
+                }
+                for step in &running {
+                    let id = (step.pid, step.start_secs);
+                    memory.seen.insert(id, (step.clone(), now_secs));
+                }
+
+                let mut finished: Vec<Finished> = memory.finished.values().cloned().collect();
+                finished.sort_by(|a, b| {
+                    (b.done_at, b.newest_start, &a.program).cmp(&(
+                        a.done_at,
+                        a.newest_start,
+                        &b.program,
+                    ))
+                });
+                self.jobs.insert(job.key, memory);
+                JobSteps { running, finished }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::Tty;
+    use crate::select::select_jobs;
+
+    fn proc(pid: i32, ppid: i32, start: i64, argv: &str, comm: &str) -> ProcRecord {
+        ProcRecord {
+            pid,
+            ppid,
+            uid: 501,
+            pgid: if pid == 10 { 10 } else { 20 },
+            tpgid: 20,
+            tty: Some(Tty {
+                dev: 7,
+                name: "ttys003".into(),
+            }),
+            start_secs: start,
+            argv: argv.split_whitespace().map(String::from).collect(),
+            comm: comm.into(),
+            cwd: Some(PathBuf::from("/w/web-app")),
+            stopped: false,
+        }
+    }
+
+    fn scan(now_secs: i64, job: &str, below: &[ProcRecord]) -> (Vec<Job>, Vec<Vec<Step>>) {
+        let mut procs = vec![proc(10, 1, 0, "-zsh", "zsh"), proc(20, 10, 900, job, "job")];
+        procs.extend_from_slice(below);
+        let snapshot = Snapshot { procs, now_secs };
+        let jobs = select_jobs(&snapshot, 501, &|_| false);
+        let steps = build_steps(&snapshot, &jobs, &mut ProjectNames::default(), &|_| false);
+        (jobs, steps)
+    }
+
+    fn steps(job: &str, below: &[ProcRecord]) -> Vec<Step> {
+        scan(1000, job, below).1.remove(0)
+    }
+
+    /// Each step as `(pid, parent, title)`.
+    fn shape(steps: &[Step]) -> Vec<(i32, Option<i32>, &str)> {
+        steps
+            .iter()
+            .map(|s| (s.pid, s.parent, s.title.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_child_is_a_step_at_once_and_ignored_ones_are_not() {
+        let found = steps(
+            "git clone x",
+            &[
+                proc(21, 20, 1000, "ssh host", "ssh"),
+                proc(
+                    22,
+                    20,
+                    1000,
+                    "git-remote-https -v origin",
+                    "git-remote-http",
+                ),
+            ],
+        );
+        assert_eq!(shape(&found), [(22, None, "git-remote-https")]);
+        assert_eq!(found[0].elapsed_secs, 0);
+    }
+
+    #[test]
+    fn shells_and_bare_wrappers_pass_their_children_up() {
+        let found = steps(
+            "make",
+            &[
+                proc(21, 20, 900, "/bin/sh -c cc", "sh"),
+                proc(22, 21, 900, "cc a.c", "cc"),
+                proc(23, 22, 900, "bash", "bash"),
+                proc(24, 23, 900, "as a.s", "as"),
+                proc(25, 20, 900, "sudo -v", "sudo"),
+                proc(26, 20, 900, "", "zsh"),
+                proc(27, 20, 900, "bash build.sh release", "bash"),
+            ],
+        );
+        assert_eq!(
+            shape(&found),
+            [
+                (27, None, "build.sh release"),
+                (22, None, "cc a.c"),
+                (24, Some(22), "as a.s"),
+            ]
+        );
+    }
+
+    #[test]
+    fn repeats_of_the_job_or_parent_program_are_skipped() {
+        let found = steps(
+            "ruby /opt/brew.rb upgrade",
+            &[
+                proc(21, 20, 900, "ruby -W1 /opt/brew.rb install", "ruby"),
+                proc(22, 21, 900, "node gyp.js", "node"),
+                proc(23, 22, 900, "node gyp.js", "node"),
+                proc(24, 23, 900, "python3 gen.py", "Python"),
+            ],
+        );
+        assert_eq!(
+            shape(&found),
+            [(22, None, "gyp.js"), (24, Some(22), "gen.py")]
+        );
+    }
+
+    #[test]
+    fn unreadable_argv_uses_the_short_name() {
+        let found = steps("make", &[proc(21, 20, 900, "", "installer")]);
+        assert_eq!(shape(&found), [(21, None, "installer")]);
+        assert_eq!(found[0].program, "installer");
+    }
+
+    #[test]
+    fn a_folder_other_than_the_jobs_gives_its_project() {
+        let mut child = proc(21, 20, 900, "node-gyp rebuild", "node-gyp");
+        child.cwd = Some(PathBuf::from("/w/web-app/node_modules/bcrypt"));
+        let found = steps("npm install", &[child, proc(22, 20, 900, "cc a.c", "cc")]);
+        assert_eq!(found[0].project.as_deref(), Some("bcrypt"));
+        assert_eq!(found[1].project, None);
+    }
+
+    /// Scans at `now_secs` and feeds the result to the tracker.
+    fn tick(t: &mut StepTracker, now_secs: i64, below: &[ProcRecord]) -> JobSteps {
+        let (jobs, steps) = scan(now_secs, "make", below);
+        t.tick(now_secs, &jobs, steps).remove(0)
+    }
+
+    fn done(steps: &JobSteps) -> Vec<(&str, usize, i64)> {
+        steps
+            .finished
+            .iter()
+            .map(|f| (f.title.as_str(), f.count, f.secs))
+            .collect()
+    }
+
+    #[test]
+    fn a_step_that_disappears_is_done() {
+        let mut t = StepTracker::default();
+        let long = proc(21, 20, 1000, "cc a.c", "cc");
+        let short = proc(22, 20, 1005, "ld a.o", "ld");
+        tick(&mut t, 1005, &[long.clone(), short]);
+        let after = tick(&mut t, 1006, std::slice::from_ref(&long));
+        assert_eq!(after.running.len(), 1);
+        assert_eq!(done(&after), [("ld a.o", 1, 0)]);
+        let later = tick(&mut t, 1009, &[]);
+        assert_eq!(done(&later), [("cc a.c", 1, 6), ("ld a.o", 1, 0)]);
+    }
+
+    #[test]
+    fn finished_steps_group_by_program() {
+        let mut t = StepTracker::default();
+        let both = [
+            proc(21, 20, 1000, "cc a.c", "cc"),
+            proc(22, 20, 1002, "cc b.c", "cc"),
+        ];
+        tick(&mut t, 1004, &both);
+        let after = tick(&mut t, 1005, &[]);
+        assert_eq!(after.finished[0].program, "cc");
+        assert_eq!(after.finished[0].count, 2);
+        assert_eq!(after.finished[0].secs, 4);
+    }
+
+    #[test]
+    fn a_reused_pid_finishes_the_old_step() {
+        let mut t = StepTracker::default();
+        tick(&mut t, 1003, &[proc(21, 20, 1000, "cc a.c", "cc")]);
+        let after = tick(&mut t, 1004, &[proc(21, 20, 1004, "ld a.o", "ld")]);
+        assert_eq!(after.running[0].title, "ld a.o");
+        assert_eq!(done(&after), [("cc a.c", 1, 3)]);
+    }
+
+    #[test]
+    fn a_step_that_is_alive_but_hidden_is_not_done() {
+        let mut t = StepTracker::default();
+        tick(&mut t, 1000, &[proc(21, 20, 1000, "cc a.c", "cc")]);
+        let hidden = tick(&mut t, 1001, &[proc(21, 20, 1000, "sh -c x", "sh")]);
+        assert!(hidden.finished.is_empty() && hidden.running.is_empty());
+        assert_eq!(done(&tick(&mut t, 1002, &[])), [("cc a.c", 1, 1)]);
+    }
+
+    #[test]
+    fn a_gone_job_is_forgotten() {
+        let mut t = StepTracker::default();
+        tick(&mut t, 1000, &[proc(21, 20, 1000, "cc a.c", "cc")]);
+        assert_eq!(tick(&mut t, 1001, &[]).finished.len(), 1);
+        t.tick(1002, &[], Vec::new());
+        assert!(tick(&mut t, 1003, &[]).finished.is_empty());
+    }
+}

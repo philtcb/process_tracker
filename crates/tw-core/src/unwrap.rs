@@ -37,6 +37,11 @@ pub fn is_interactive_shell(argv: &[String]) -> bool {
 
 /// Peels wrappers and interpreters off argv to find the real command.
 pub fn unwrap(argv: &[String]) -> Command {
+    classify(strip_wrappers(argv))
+}
+
+/// Drops the leading wrappers and their flags, keeping at least the last program.
+pub(crate) fn strip_wrappers(argv: &[String]) -> &[String] {
     let mut args = argv;
     while let Some(first) = args.first() {
         match skip_wrapper(&program_name(first), &args[1..]) {
@@ -44,7 +49,7 @@ pub fn unwrap(argv: &[String]) -> Command {
             _ => break,
         }
     }
-    classify(args)
+    args
 }
 
 /// Returns what follows a wrapper and its own flags, or None if `name` is no wrapper.

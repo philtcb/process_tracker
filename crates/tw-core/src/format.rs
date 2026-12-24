@@ -20,6 +20,15 @@ pub fn format_quiet(secs: i64) -> String {
     }
 }
 
+/// Formats how long a finished step ran, with `<1s` for under a second.
+pub fn format_duration(secs: i64) -> String {
+    if secs < 1 {
+        "<1s".to_string()
+    } else {
+        format_quiet(secs)
+    }
+}
+
 /// Renders jobs as aligned lines: title, elapsed, terminal.
 pub fn render_jobs(jobs: &[Job]) -> String {
     let rows: Vec<(&str, String, &str)> = jobs
@@ -59,6 +68,13 @@ mod tests {
         assert_eq!(format_quiet(47), "47s");
         assert_eq!(format_quiet(125), "2:05");
         assert_eq!(format_quiet(3723), "1:02:03");
+    }
+
+    #[test]
+    fn duration_forms() {
+        assert_eq!(format_duration(0), "<1s");
+        assert_eq!(format_duration(3), "3s");
+        assert_eq!(format_duration(65), "1:05");
     }
 
     #[test]
