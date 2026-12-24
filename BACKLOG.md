@@ -57,3 +57,12 @@ A child that leaves the job's process group and is re-parented (e.g. a compiler 
 
 ### B? · Tree lines stay closed when tw top cuts steps on a short screen
 When the window is too short and steps are cut inside a nested group, a `├─` or `│` is left with no sibling above a root-level `… N more steps` line (`crates/tw-core/src/view.rs`, row fitting).
+
+### B? · Interpreter flags that take a value don't become the script name
+`node --max-old-space-size 4096 build.js` is titled `4096 build.js`, because that flag isn't in node's value-flag list (`crates/tw-core/src/unwrap.rs`, runner flags). The same applies to other interpreters' unlisted value flags.
+
+### B? · env's long options don't leak into titles
+`env --unset FOO make` is titled `FOO make`, because env's long options (`--unset`, `--chdir`) aren't known to take a value (`crates/tw-core/src/unwrap.rs`, env wrapper).
+
+### B? · A password inside a URL never shows in a title
+`curl https://user:pass@x.com/file` is titled `curl user:pass@x.com`: the URL rule keeps the user and password part (`crates/tw-core/src/title.rs`). Titles should drop anything before `@` in a URL.
