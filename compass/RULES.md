@@ -20,25 +20,37 @@ A reported issue is a symptom, not a cause. Reproduce it before fixing. Label ev
 Main focus, then TLDR, then only the sections that have content: What was done / Discovered / Decisions to make / Caveats / Parked. Short points. No unrequested additions.
 
 ## 5. Update the record before ending every response
-Append one object to `turns` in `compass/session-data.js`, above the marker line, and end it with a comma. Never edit `compass/index.html` or past turns. If Node is available, check the syntax: `node -e "global.window={};require('./compass/session-data.js')"`
+Keep one response tree and one session map, nothing else.
+- **Latest response:** replace it with this response. Never keep earlier responses.
+- **Session map:** one list of every topic. Add new topics; update changed ones in place; remove a topic only when I ask.
+- Never edit `compass/index.html` unless I ask.
 
+Latest response:
 ```js
 {
-  "n": 1,                       // previous n + 1
-  "topic": "node-id",           // the node this response is about
+  "topic": "node-id",           // the map topic this response is about
   "tldr": "one sentence",
+  "at": "date and time",
   "done": ["..."],
   "found": [{ "text": "...", "basis": "verified|reported|assumed", "evidence": "..." }],
   "decide": [{ "text": "...", "choice": "only once decided" }],
   "caveats": ["..."],
-  "extra": [{ "title": "Any other section", "emoji": "📌", "items": ["..."] }],
-  "nodes": [{ "id": "short-id", "label": "Short phrase", "from": "parent-id",
-              "status": "on goal|blocker|parked|done", "why": "blockers only",
-              "happened": "What led here.", "decided": "What was decided" }]
-},
+  "extra": [{ "title": "Any other section", "emoji": "📌", "items": ["..."] }]
+}
 ```
 
-Leave out empty fields. `nodes` lists only new or changed topics. The first turn adds the root node with `"from": null`. To change a node, repeat its `id` with the changed fields. Staying on a topic needs only `topic`.
+Map topic:
+```js
+{ "id": "short-id", "label": "Short phrase", "from": "parent-id or null for the root",
+  "status": "on goal|blocker|parked|done", "why": "blockers only",
+  "check": [1],                 // the done-when checks it serves (1-based); drawn as dotted lines
+  "happened": "What led here.", "decided": "What was decided" }
+```
+
+Leave out empty fields. `focus.met` is an optional list of true/false per done-when check.
 
 ## Live page (Claude with artifact database tools only)
-Instead of the file, write the goal to `session/focus` and turns to `turns/t001`, `turns/t002`, and so on, in the live page's database. Use one page per project.
+Write to the live page's database instead of the file: `session/focus` (the goal), `session/latest` (the latest response, replaced each time) and `session/map` (`{ "nodes": [...] }`, the whole map). Use one page per project.
+
+## File mode
+`compass/session-data.js` holds `window.SESSION = { focus, latest, nodes }` with the same shapes. If Node is available, check the syntax: `node -e "global.window={};require('./compass/session-data.js')"`

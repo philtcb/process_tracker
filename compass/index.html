@@ -75,6 +75,9 @@ button:focus-visible,.gnode:focus-visible{outline:2px solid var(--goal);outline-
 .gnode.done{border-color:var(--ok);background:color-mix(in srgb,var(--ok) var(--mix),var(--card))}
 .gnode.parked{border:2px dashed var(--park);color:var(--mute);background:var(--card)}
 .gnode.here{box-shadow:0 0 0 4px var(--goal)}
+.gnode.check{border-style:solid;background:var(--tint);text-align:left;font-weight:500}
+.gnode.check b{display:block;font-size:11px;color:var(--goal)}
+.gnode.check.met{border-color:var(--ok)}
 details{margin-top:24px}
 .tabs{display:flex;gap:4px;margin:16px 0;border-bottom:1px solid var(--line)}
 .tabs button{border:0;background:none;border-radius:0;border-bottom:3px solid transparent;margin-bottom:-1px;padding:8px 12px;font-weight:600;color:var(--mute)}
@@ -103,12 +106,7 @@ details{margin-top:24px}
 <main>
   <header>
     <h1>Session compass</h1>
-    <div class="nav">
-      <button id="prev" aria-label="Previous response">&#8592;</button>
-      <span id="pos" class="mute">Loading…</span>
-      <button id="next" aria-label="Next response">&#8594;</button>
-      <button id="latest">Latest</button>
-    </div>
+    <span id="pos" class="mute">Loading…</span>
   </header>
   <div id="warnings"></div>
   <div class="tabs" role="tablist">
@@ -119,7 +117,7 @@ details{margin-top:24px}
     <div id="tree"></div>
   </section>
   <section id="view-session-map" role="tabpanel" aria-labelledby="tab-session-map" hidden>
-    <p class="mute">Teal is on goal, amber is a blocker, green is done, dashed is parked. The ringed box is the topic of the response you are viewing. Select a box to open its latest response in the Response Tree.</p>
+    <p class="mute">Teal is on goal, amber is a blocker, green is done, dashed is parked. Dotted lines link a topic to the done-when check it serves. The ringed box is the topic of the latest response; select it to open the Response Tree.</p>
     <div id="mapwrap"><div id="map"></div></div>
     <details><summary>Changes to the main goal</summary><div id="changes"></div></details>
   </section>
@@ -140,14 +138,8 @@ function show(v) {
   if (data) draw();
 }
 
-function nodesUpTo(i) {
-  const map = new Map();
-  data.turns.slice(0, i + 1).forEach(t => {
-    const touched = new Set(list(t.nodes).map(n => n.id).concat(t.topic || []));
-    list(t.nodes).forEach(n => map.set(n.id, { turns: [], ...map.get(n.id), ...n }));
-    touched.forEach(id => map.get(id)?.turns.push(t.n));
-  });
-  return map;
+function mapNodes() {
+  return new Map(list(data.nodes).map(n => [n.id, { ...n }]));
 }
 
 function leafNode(item) {
@@ -207,18 +199,36 @@ function drawMap(t, nodes) {
     if (words) block.append(el('div', 'edge', words));
     const status = ['blocker','done','parked'].includes(n.status) ? n.status : '';
     const b = el('button', 'gnode ' + status + (id === t.topic ? ' here' : ''), n.label || id);
-    b.append(el('span', null, (n.status || 'on goal') + (n.turns.length ? ' \u00B7 response ' + n.turns.join(', ') : '')));
-    b.onclick = () => { const last = n.turns.at(-1); if (last != null) { sel = data.turns.findIndex(x => x.n === last); show('response-tree'); } };
+    b.append(el('span', null, (n.status || 'on goal') + (list(n.check).length ? ' \u00B7 done-when ' + list(n.check).join(', ') : '')));
+    b.onclick = () => { if (id === t.topic) show('response-tree'); };
     block.append(b);
     const x = tall ? Math.min(depth, 6) * INDENT + 4 : depth * (W + GX) + 4;
-    const w = tall ? Math.min(420, avail - x - 6) : W;
+    const w = tall ? Math.min(420, avail - x - 30) : W;
     block.style.left = x + 'px'; block.style.width = w + 'px'; host.append(block);
     box.set(id, { el: block, btn: b, x, w, h: block.offsetHeight });
     kidsOf(id).forEach(k => make(k, depth + 1));
   };
   roots.forEach(r => make(r, 0));
-  let height = 4;
   const setY = (p, y) => { p.y = y; p.el.style.top = y + 'px'; };
+  const checks = list(data.focus?.doneWhen), cbox = [];
+  let height = 4;
+  if (checks.length) {
+    const treeW = box.size ? Math.max(...[...box.values()].map(p => p.x + p.w)) : avail;
+    const span = Math.max(Math.min(treeW, avail - 8), 3 * 180), cw = tall ? Math.min(420, avail - 34) : Math.min(300, (span - GX * (checks.length - 1)) / checks.length);
+    const rowW = checks.length * cw + (checks.length - 1) * GX;
+    checks.forEach((c, k) => {
+      const block = el('div', 'block'), b = el('div', 'gnode check' + (data.focus?.met?.[k] ? ' met' : ''));
+      b.append(el('b', null, 'Done when ' + (k + 1) + (data.focus?.met?.[k] ? ' \u00B7 met' : '') + (data.focus?.confirmed ? '' : ' (proposed)')), c);
+      block.append(b);
+      const x = tall ? 4 : Math.max(4, (span - rowW) / 2) + k * (cw + GX);
+      block.style.left = x + 'px'; block.style.width = cw + 'px'; host.append(block);
+      const p = { el: block, btn: b, x, w: cw, h: block.offsetHeight };
+      if (tall) { setY(p, height); height += p.h + GY; } else setY(p, 4);
+      cbox.push(p);
+    });
+    if (!tall) height = 4 + Math.max(...cbox.map(p => p.h));
+    height += 56;
+  }
   if (tall) {
     const place = id => { const p = box.get(id); setY(p, height); height += p.h + GY; kidsOf(id).forEach(place); };
     roots.forEach(place);
@@ -233,7 +243,7 @@ function drawMap(t, nodes) {
     };
     roots.forEach(r => { place(r, height); height += size(r) + GY; });
   }
-  const width = Math.max(...[...box.values()].map(p => p.x + p.w)) + 6;
+  const width = Math.max(...[...box.values(), ...cbox].map(p => p.x + p.w)) + (tall ? 24 : 6);
   host.style.width = width + 'px'; host.style.height = height + 'px';
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('width', width); svg.setAttribute('height', height);
@@ -244,6 +254,17 @@ function drawMap(t, nodes) {
     if (tall) d = `M${a.x + 12} ${a.y + a.h}V${mid(b)}H${b.x - 1}`;
     else { const x1 = a.x + a.w, x2 = b.x - 1, m = (x1 + x2) / 2; d = `M${x1} ${mid(a)}C${m} ${mid(a)} ${m} ${mid(b)} ${x2} ${mid(b)}`; }
     path.setAttribute('d', d); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '2');
+    svg.append(path);
+  }));
+  nodes.forEach((n, id) => list(n.check).forEach(k => {
+    const a = box.get(id), c = cbox[k - 1];
+    if (!a || !c) return;
+    const path = document.createElementNS(NS, 'path');
+    let d;
+    if (tall) { const g = width - 10; d = `M${a.x + a.w} ${mid(a)}H${g}V${mid(c)}H${c.x + c.w}`; }
+    else { const x1 = a.x + a.w / 2, y1 = a.y + a.btn.offsetTop, x2 = c.x + c.w / 2, y2 = c.y + c.h, m = (y1 + y2) / 2; d = `M${x1} ${y1}C${x1} ${m} ${x2} ${m} ${x2} ${y2}`; }
+    path.setAttribute('d', d); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'var(--goal)');
+    path.setAttribute('stroke-width', '1.5'); path.setAttribute('stroke-dasharray', '4 4'); path.setAttribute('opacity', '.8');
     svg.append(path);
   }));
   host.prepend(svg);
@@ -266,22 +287,16 @@ function check(t, nodes) {
 function draw() {
   const warn = $('warnings'); warn.replaceChildren();
   if (loadError) warn.append(el('p', null, loadError));
-  const turns = data?.turns || [];
-  if (!turns.length) { $('pos').textContent = 'No responses yet'; $('tree').replaceChildren(); $('map').replaceChildren(); return; }
-  const i = sel == null ? turns.length - 1 : Math.min(sel, turns.length - 1), t = turns[i], nodes = nodesUpTo(i);
-  $('pos').textContent = `Response ${i + 1} of ${turns.length}`;
-  $('prev').disabled = i === 0; $('next').disabled = $('latest').disabled = i === turns.length - 1;
+  const t = data?.latest;
+  if (!t) { $('pos').textContent = 'No response yet'; $('tree').replaceChildren(); $('map').replaceChildren(); return; }
+  const nodes = mapNodes();
+  $('pos').textContent = 'Latest response' + (t.at ? ' \u00B7 ' + t.at : '');
   check(t, nodes).forEach(m => warn.append(el('p', null, m)));
   drawTree(t, nodes);
   if (view === 'session-map') drawMap(t, nodes);   // boxes can only be measured while visible
   const ch = list(data.focus?.changes);
   $('changes').replaceChildren(...(ch.length ? ch.map(c => el('p', null, `Response ${c.turn}: was "${c.was}". You said: "${c.userSaid || ''}"`)) : [el('p', 'mute', 'The main goal has not changed.')]));
 }
-
-const step = d => { const n = data.turns.length - 1, i = (sel == null ? n : sel) + d; sel = i >= n ? null : Math.max(0, i); draw(); };
-$('prev').onclick = () => step(-1);
-$('next').onclick = () => step(1);
-$('latest').onclick = () => { sel = null; draw(); };
 
 VIEWS.forEach(n => $('tab-' + n).onclick = () => show(n));
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (VIEWS.includes(h)) show(h); });
@@ -301,7 +316,7 @@ function fileMode() {
       if (key !== last) {
         last = key;
         loadError = next ? '' : 'Could not read session-data.js. Check that it sits next to this page and has no syntax error.';
-        if (next) data = { ...next, turns: list(next.turns).filter(Boolean) };
+        if (next) data = { focus: next.focus, latest: next.latest, nodes: list(next.nodes) };
         draw();
       }
       setTimeout(load, 2000);
@@ -318,10 +333,11 @@ async function start() {
   if (!window.claude?.use) return fileMode();
   const db = await window.claude.use('db');
   if (!db) { loadError = 'The live record is not available in this view. Sign in to Claude and open the page again.'; return draw(); }
-  data = { focus: null, turns: [] };
+  data = { focus: null, latest: null, nodes: [] };
   const fail = () => { loadError = 'Could not read the live record. Reload the page to try again.'; draw(); };
   db.doc('session/focus').onSnapshot(s => { data.focus = s.exists ? s.data() : null; draw(); }, fail);
-  db.collection('turns').onSnapshot(q => { data.turns = q.docs.map(d => d.data()).sort((a, b) => a.n - b.n); draw(); }, fail);
+  db.doc('session/latest').onSnapshot(s => { data.latest = s.exists ? s.data() : null; draw(); }, fail);
+  db.doc('session/map').onSnapshot(s => { data.nodes = s.exists ? list(s.data().nodes) : []; draw(); }, fail);
 }
 start();
 </script>

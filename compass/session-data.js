@@ -3,7 +3,6 @@
 // (pinned in the owner's sidebar), not in this file.
 window.SESSION = {
   "focus": { "title": "", "doneWhen": [], "confirmed": false, "changes": [] },
-  "turns": [
-    // ADD NEW TURNS ABOVE THIS LINE (end every turn with a comma)
-  ]
+  "latest": null,
+  "nodes": []
 };
