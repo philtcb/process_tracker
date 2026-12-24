@@ -66,3 +66,6 @@ When the window is too short and steps are cut inside a nested group, a `├─`
 
 ### B? · A password inside a URL never shows in a title
 `curl https://user:pass@x.com/file` is titled `curl user:pass@x.com`: the URL rule keeps the user and password part (`crates/tw-core/src/title.rs`). Titles should drop anything before `@` in a URL.
+
+### B? · Bunched interpreter flags don't hide the script name
+`python3 -uW ignore job.py` is titled `ignore`, and `bash -euo pipefail build.sh` is titled `pipefail`, because bunched interpreter flags aren't matched against their value letter (`crates/tw-core/src/unwrap.rs`, runner flags). Wrapper flags already handle this (`bunch_takes_next`).
