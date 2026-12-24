@@ -45,3 +45,9 @@ A job stopped with Ctrl-Z becomes a background group; if its shell started less 
 
 ### B? · `tw top` stays cheap on a Mac where a terminal can't be named
 A terminal whose name `devname` can't find is looked up again for every process on it at every refresh, so `tw top`'s CPU climbs back toward the old 1.6% on such a Mac (`crates/tw-platform/src/macos.rs:268`). Remember a failed lookup for one snapshot, or for a few seconds.
+
+### B? · Child steps follow the 5-second rule again
+For the first child-steps build, steps show from the first refresh that sees them, so the owner can check that child processes are found. Afterwards, steps should follow the design's 5-second rule like jobs do (`docs/DESIGN.md` §5, §5.3), so short helpers don't flood `tw top`.
+
+### B? · Homebrew's curl step gets a real title
+With Homebrew-style arguments (`curl --disable --cookie /dev/null …`), the title rule gives `curl null`, because `/dev/null` is taken as the subject. Titles should skip `/dev/` paths (`crates/tw-core/src/title.rs`).
