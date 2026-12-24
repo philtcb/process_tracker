@@ -46,12 +46,14 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     ]
     .map(|name| (name, Duration::ZERO, 0, 0));
     let mut processes = 0;
+    let mut remembered = 0;
     let mut tracker = tw_core::Tracker::default();
     let start = thread_cpu_time();
     for cycle in 0..CYCLES {
         let (mut snapshot, stats) = tw_platform::snapshot_with_stats().expect("snapshot");
         reparent(&mut snapshot, &pids);
         processes += snapshot.procs.len();
+        remembered += stats.tty_remembered;
         let before_select = thread_cpu_time();
         let jobs = tw_core::select_jobs(&snapshot, user, &has_git);
         let before_usage = thread_cpu_time();
@@ -114,6 +116,10 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
             println!("{name}: {cpu:?}");
         }
     }
+    println!(
+        "terminal names from memory: {} per cycle",
+        remembered / u64::from(CYCLES)
+    );
     let measured: Duration = phases.iter().map(|p| p.1).sum();
     println!("other: {:?}", total.saturating_sub(measured) / CYCLES);
     println!("average CPU per refresh cycle: {average:?}");

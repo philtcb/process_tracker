@@ -1,11 +1,12 @@
 //! macOS process reader built on `sysctl` and `proc_pidinfo`.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, OsStr};
 use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tw_core::{ProcRecord, Snapshot, Tty, Usage, NODEV};
@@ -18,6 +19,9 @@ use crate::{PlatformError, SnapshotStats};
 const SZOMB: i8 = 5;
 /// `p_stat` value of a stopped process.
 const SSTOP: i8 = 4;
+
+/// Terminal names already looked up, by device number.
+static TTY_NAMES: LazyLock<Mutex<HashMap<i32, String>>> = LazyLock::new(Default::default);
 
 fn err(msg: &str) -> PlatformError {
     let os = std::io::Error::last_os_error();
@@ -75,13 +79,17 @@ pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError>
     }
     let cwd_done = thread_cpu_ns();
 
+    let mut names = TTY_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     for (p, &dev) in procs.iter_mut().zip(&devs) {
-        p.tty = tty_for(dev);
-        if let Some(tty) = &p.tty {
+        let found = tty_for(dev, &mut names);
+        if let Some((tty, remembered)) = &found {
             stats.tty.tried += 1;
             stats.tty.succeeded += u64::from(!tty.name.starts_with("tty?"));
+            stats.tty_remembered += u64::from(*remembered);
         }
+        p.tty = found.map(|(tty, _)| tty);
     }
+    drop(names);
     let ttys_done = thread_cpu_ns();
 
     stats.list.cpu_ns = listed.saturating_sub(start);
@@ -242,20 +250,35 @@ fn ticks_to_ns(ticks: u64) -> u64 {
     (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
 }
 
-/// Names a terminal device, or None for "no controlling terminal".
-fn tty_for(dev: i32) -> Option<Tty> {
+/// Names a terminal device (and says whether the name came from memory), or None for "no controlling terminal".
+fn tty_for(dev: i32, names: &mut HashMap<i32, String>) -> Option<(Tty, bool)> {
     if dev == NODEV {
         return None;
     }
+    if let Some(name) = names.get(&dev) {
+        return Some((
+            Tty {
+                dev,
+                name: name.clone(),
+            },
+            true,
+        ));
+    }
+    let name = look_up_name(dev);
+    if !name.starts_with("tty?") {
+        names.insert(dev, name.clone());
+    }
+    Some((Tty { dev, name }, false))
+}
+
+/// Asks the system for a terminal device's name.
+fn look_up_name(dev: i32) -> String {
     // SAFETY: devname returns a pointer to a static string, or null.
     let found = unsafe {
         let p = libc::devname(dev as libc::dev_t, libc::S_IFCHR);
         (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
     };
-    Some(Tty {
-        dev,
-        name: terminal_name(found, dev),
-    })
+    terminal_name(found, dev)
 }
 
 /// The terminal's name, or `tty?<device>` when `devname` knows none.

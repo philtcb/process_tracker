@@ -36,6 +36,8 @@ pub struct SnapshotStats {
     pub argv: PhaseStats,
     pub cwd: PhaseStats,
     pub tty: PhaseStats,
+    /// Terminal names answered from memory instead of asking the system.
+    pub tty_remembered: u64,
 }
 
 /// Takes a snapshot of every process on the machine.
