@@ -36,3 +36,12 @@ In `sudo make | tee log` under plain `tw top`, only the readable processes (`tee
 
 ### B? · A job stopped with Ctrl-Z in a just-opened shell still shows "paused"
 A job stopped with Ctrl-Z becomes a background group; if its shell started less than 1 second before the job, the shell-startup-helper rule drops it, so it vanishes instead of showing `paused` (`crates/tw-core/src/select.rs:225-231`). Rare.
+
+### B? · `tsx watch src/index.ts` is titled after the script, not `watch`
+`tsx` treats its `watch` subcommand as the script, so the job shows as `watch index.ts` instead of `index.ts` (`crates/tw-core/src/unwrap.rs:263`).
+
+### B? · Shell scripts started with combined flags show the right script name
+`bash -eo pipefail deploy.sh` shows as `pipefail deploy.sh`: a combined flag like `-eo` isn't recognised as taking the next word, so `pipefail` is taken as the script (`crates/tw-core/src/unwrap.rs:179`, `:224`). `bash -e -o pipefail deploy.sh` is titled correctly.
+
+### B? · `tw top` stays cheap on a Mac where a terminal can't be named
+A terminal whose name `devname` can't find is looked up again for every process on it at every refresh, so `tw top`'s CPU climbs back toward the old 1.6% on such a Mac (`crates/tw-platform/src/macos.rs:268`). Remember a failed lookup for one snapshot, or for a few seconds.
