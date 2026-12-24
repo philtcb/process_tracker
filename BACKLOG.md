@@ -51,3 +51,9 @@ For the first child-steps build, steps show from the first refresh that sees the
 
 ### B? · Homebrew's curl step gets a real title
 With Homebrew-style arguments (`curl --disable --cookie /dev/null …`), the title rule gives `curl null`, because `/dev/null` is taken as the subject. Titles should skip `/dev/` paths (`crates/tw-core/src/title.rs`).
+
+### B? · A step that detaches from its job doesn't show as DONE while still running
+A child that leaves the job's process group and is re-parented (e.g. a compiler cache or build daemon started with `setsid`) is marked `✓ DONE` in `tw top` while it is still running, because finished steps are judged only from the job's members (`crates/tw-core/src/steps.rs`, finished-step tracking).
+
+### B? · Tree lines stay closed when tw top cuts steps on a short screen
+When the window is too short and steps are cut inside a nested group, a `├─` or `│` is left with no sibling above a root-level `… N more steps` line (`crates/tw-core/src/view.rs`, row fitting).
