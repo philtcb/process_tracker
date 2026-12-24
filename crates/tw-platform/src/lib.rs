@@ -21,6 +21,25 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+/// What one phase of a snapshot cost and how many of its reads worked.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhaseStats {
+    pub cpu_ns: u64,
+    pub tried: u64,
+    pub succeeded: u64,
+}
+
+/// The cost of each phase of one snapshot.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SnapshotStats {
+    pub list: PhaseStats,
+    pub argv: PhaseStats,
+    pub cwd: PhaseStats,
+    pub tty: PhaseStats,
+    /// Terminal names answered from memory instead of asking the system.
+    pub tty_remembered: u64,
+}
+
 /// Takes a snapshot of every process on the machine.
 #[cfg(target_os = "macos")]
 pub fn snapshot() -> Result<Snapshot, PlatformError> {
@@ -30,6 +49,18 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
 /// Takes a snapshot of every process on the machine.
 #[cfg(not(target_os = "macos"))]
 pub fn snapshot() -> Result<Snapshot, PlatformError> {
+    Err(PlatformError("tw supports macOS only".into()))
+}
+
+/// Takes a snapshot and reports what each phase of it cost.
+#[cfg(target_os = "macos")]
+pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError> {
+    macos::snapshot_with_stats()
+}
+
+/// Takes a snapshot and reports what each phase of it cost.
+#[cfg(not(target_os = "macos"))]
+pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError> {
     Err(PlatformError("tw supports macOS only".into()))
 }
 

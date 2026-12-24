@@ -1,34 +1,46 @@
 //! macOS process reader built on `sysctl` and `proc_pidinfo`.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, OsStr};
 use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tw_core::{ProcRecord, Snapshot, Tty, Usage, NODEV};
 
 use crate::kinfo::{kinfo_proc, KINFO_PROC_SIZE};
 use crate::procargs::parse_procargs2;
-use crate::PlatformError;
+use crate::{PlatformError, SnapshotStats};
 
 /// `p_stat` value of a zombie process.
 const SZOMB: i8 = 5;
 /// `p_stat` value of a stopped process.
 const SSTOP: i8 = 4;
 
+/// Terminal names already looked up, by device number.
+static TTY_NAMES: LazyLock<Mutex<HashMap<i32, String>>> = LazyLock::new(Default::default);
+
 fn err(msg: &str) -> PlatformError {
     let os = std::io::Error::last_os_error();
     PlatformError(format!("{msg}: {os}"))
 }
 
-/// Reads every process with one `sysctl` call, then fills in argv and cwd per process.
+/// Reads every process with one `sysctl` call, then fills in argv, cwd and terminal names.
 pub fn snapshot() -> Result<Snapshot, PlatformError> {
+    snapshot_with_stats().map(|(snapshot, _)| snapshot)
+}
+
+/// Takes a snapshot one phase at a time, measuring what each phase costs.
+pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError> {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
+    let mut stats = SnapshotStats::default();
+    let start = thread_cpu_ns();
+
     let raw = read_kinfo_bytes()?;
     if raw.len() % KINFO_PROC_SIZE != 0 {
         return Err(PlatformError(format!(
@@ -36,8 +48,8 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
             raw.len()
         )));
     }
-    let mut args_buf = vec![0u8; arg_max()];
     let mut procs = Vec::with_capacity(raw.len() / KINFO_PROC_SIZE);
+    let mut devs = Vec::with_capacity(raw.len() / KINFO_PROC_SIZE);
     let (chunks, _) = raw.as_chunks::<KINFO_PROC_SIZE>();
     for chunk in chunks {
         // SAFETY: chunk is exactly size_of::<kinfo_proc>() bytes and the type is plain data.
@@ -45,9 +57,60 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
         if kp.kp_proc.p_stat == SZOMB {
             continue;
         }
-        procs.push(record_from(&kp, &mut args_buf));
+        procs.push(record_from(&kp));
+        devs.push(kp.kp_eproc.e_tdev);
     }
-    Ok(Snapshot { procs, now_secs })
+    stats.list.tried = 1;
+    stats.list.succeeded = 1;
+    let listed = thread_cpu_ns();
+
+    let mut args_buf = vec![0u8; arg_max()];
+    for p in &mut procs {
+        p.argv = read_argv(p.pid, &mut args_buf);
+        stats.argv.tried += 1;
+        stats.argv.succeeded += u64::from(!p.argv.is_empty());
+    }
+    let argv_done = thread_cpu_ns();
+
+    for p in &mut procs {
+        p.cwd = read_cwd(p.pid);
+        stats.cwd.tried += 1;
+        stats.cwd.succeeded += u64::from(p.cwd.is_some());
+    }
+    let cwd_done = thread_cpu_ns();
+
+    let mut names = TTY_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    for (p, &dev) in procs.iter_mut().zip(&devs) {
+        let found = tty_for(dev, &mut names);
+        if let Some((tty, remembered)) = &found {
+            stats.tty.tried += 1;
+            stats.tty.succeeded += u64::from(!tty.name.starts_with("tty?"));
+            stats.tty_remembered += u64::from(*remembered);
+        }
+        p.tty = found.map(|(tty, _)| tty);
+    }
+    drop(names);
+    let ttys_done = thread_cpu_ns();
+
+    stats.list.cpu_ns = listed.saturating_sub(start);
+    stats.argv.cpu_ns = argv_done.saturating_sub(listed);
+    stats.cwd.cpu_ns = cwd_done.saturating_sub(argv_done);
+    stats.tty.cpu_ns = ttys_done.saturating_sub(cwd_done);
+    Ok((Snapshot { procs, now_secs }, stats))
+}
+
+/// CPU time used so far by the calling thread, or zero if the clock cannot be read.
+fn thread_cpu_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is a valid output struct.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    if rc != 0 {
+        return 0;
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
 /// Returns the raw `KERN_PROC_ALL` buffer, retrying while the list grows.
@@ -118,25 +181,25 @@ fn arg_max() -> usize {
     }
 }
 
-fn record_from(kp: &kinfo_proc, args_buf: &mut [u8]) -> ProcRecord {
+/// Copies what the process list itself says; argv, cwd and terminal are filled in later.
+fn record_from(kp: &kinfo_proc) -> ProcRecord {
     let pid = kp.kp_proc.p_pid;
     let comm_bytes = &kp.kp_proc.p_comm;
     let comm_len = comm_bytes
         .iter()
         .position(|&b| b == 0)
         .unwrap_or(comm_bytes.len());
-    let dev = kp.kp_eproc.e_tdev;
     ProcRecord {
         pid,
         ppid: kp.kp_eproc.e_ppid,
         uid: kp.kp_eproc.e_pcred.p_ruid,
         pgid: kp.kp_eproc.e_pgid,
         tpgid: kp.kp_eproc.e_tpgid,
-        tty: tty_for(dev),
+        tty: None,
         start_secs: kp.kp_proc.p_starttime.tv_sec,
-        argv: read_argv(pid, args_buf),
+        argv: Vec::new(),
         comm: String::from_utf8_lossy(&comm_bytes[..comm_len]).into_owned(),
-        cwd: read_cwd(pid),
+        cwd: None,
         stopped: kp.kp_proc.p_stat == SSTOP,
     }
 }
@@ -187,20 +250,35 @@ fn ticks_to_ns(ticks: u64) -> u64 {
     (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
 }
 
-/// Names a terminal device, or None for "no controlling terminal".
-fn tty_for(dev: i32) -> Option<Tty> {
+/// Names a terminal device (and says whether the name came from memory), or None for "no controlling terminal".
+fn tty_for(dev: i32, names: &mut HashMap<i32, String>) -> Option<(Tty, bool)> {
     if dev == NODEV {
         return None;
     }
+    if let Some(name) = names.get(&dev) {
+        return Some((
+            Tty {
+                dev,
+                name: name.clone(),
+            },
+            true,
+        ));
+    }
+    let name = look_up_name(dev);
+    if !name.starts_with("tty?") {
+        names.insert(dev, name.clone());
+    }
+    Some((Tty { dev, name }, false))
+}
+
+/// Asks the system for a terminal device's name.
+fn look_up_name(dev: i32) -> String {
     // SAFETY: devname returns a pointer to a static string, or null.
     let found = unsafe {
         let p = libc::devname(dev as libc::dev_t, libc::S_IFCHR);
         (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
     };
-    Some(Tty {
-        dev,
-        name: terminal_name(found, dev),
-    })
+    terminal_name(found, dev)
 }
 
 /// The terminal's name, or `tty?<device>` when `devname` knows none.

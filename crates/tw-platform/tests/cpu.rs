@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,30 +33,96 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     let idle = InTerminal::start(&["sleep", "60"]);
     let pids = [busy.pid, idle.pid];
     std::thread::sleep(Duration::from_secs(6));
-    let reads = Cell::new(0);
-    let usage = |pid| {
-        let usage = tw_platform::usage(pid);
-        if usage.is_some() && pids.contains(&pid) {
-            reads.set(reads.get() + 1);
-        }
-        usage
-    };
+    let mut reads = 0;
+    let mut phases = [
+        "process list",
+        "argv",
+        "cwd",
+        "terminal names",
+        "usage",
+        "select_jobs",
+        "tracker",
+        "top_lines",
+    ]
+    .map(|name| (name, Duration::ZERO, 0, 0));
+    let mut processes = 0;
+    let mut remembered = 0;
     let mut tracker = tw_core::Tracker::default();
     let start = thread_cpu_time();
     for cycle in 0..CYCLES {
-        let mut snapshot = tw_platform::snapshot().expect("snapshot");
+        let (mut snapshot, stats) = tw_platform::snapshot_with_stats().expect("snapshot");
         reparent(&mut snapshot, &pids);
+        processes += snapshot.procs.len();
+        remembered += stats.tty_remembered;
+        let before_select = thread_cpu_time();
         let jobs = tw_core::select_jobs(&snapshot, user, &has_git);
+        let before_usage = thread_cpu_time();
+        let mut usage = HashMap::new();
+        let mut usage_tried = 0;
+        for member in jobs.iter().flat_map(|job| &job.members) {
+            usage_tried += 1;
+            if let Some(read) = tw_platform::usage(member.pid) {
+                usage.insert(member.pid, read);
+                if pids.contains(&member.pid) {
+                    reads += 1;
+                }
+            }
+        }
+        let before_tracker = thread_cpu_time();
         let liveness = tracker.tick(
             Duration::from_secs(cycle.into()),
             snapshot.now_secs,
             &jobs,
-            usage,
+            |pid| usage.get(&pid).copied(),
         );
+        let before_lines = thread_cpu_time();
         std::hint::black_box(tw_core::top_lines(&jobs, &liveness, None, 120));
+        let done = thread_cpu_time();
+
+        let snapshot_phases = [stats.list, stats.argv, stats.cwd, stats.tty]
+            .map(|p| (Duration::from_nanos(p.cpu_ns), p.tried, p.succeeded));
+        let cycle_phases = [
+            (
+                before_tracker - before_usage,
+                usage_tried,
+                usage.len() as u64,
+            ),
+            (before_usage - before_select, 0, 0),
+            (before_lines - before_tracker, 0, 0),
+            (done - before_lines, 0, 0),
+        ];
+        for (total, (cpu, tried, succeeded)) in phases
+            .iter_mut()
+            .zip(snapshot_phases.into_iter().chain(cycle_phases))
+        {
+            total.1 += cpu;
+            total.2 += tried;
+            total.3 += succeeded;
+        }
     }
-    let average = (thread_cpu_time() - start) / CYCLES;
+    let total = thread_cpu_time() - start;
+    let average = total / CYCLES;
+    println!("processes per cycle: {}", processes / CYCLES as usize);
+    for (name, cpu, tried, succeeded) in phases {
+        let cpu = cpu / CYCLES;
+        if tried > 0 {
+            let cycles = u64::from(CYCLES);
+            println!(
+                "{name}: {cpu:?} (reads tried {} / succeeded {})",
+                tried / cycles,
+                succeeded / cycles
+            );
+        } else {
+            println!("{name}: {cpu:?}");
+        }
+    }
+    println!(
+        "terminal names from memory: {} per cycle",
+        remembered / u64::from(CYCLES)
+    );
+    let measured: Duration = phases.iter().map(|p| p.1).sum();
+    println!("other: {:?}", total.saturating_sub(measured) / CYCLES);
     println!("average CPU per refresh cycle: {average:?}");
-    assert_eq!(reads.get(), 2 * CYCLES, "both jobs' usage read every cycle");
+    assert_eq!(reads, 2 * CYCLES, "both jobs' usage read every cycle");
     assert!(average < Duration::from_millis(10), "{average:?} per cycle");
 }

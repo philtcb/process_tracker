@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session compass</title>
+<meta name="claude:search" content="A record of an AI work session. A Response Tree tab draws the latest response under the locked main goal, and a Session Map tab shows the whole session as a directed map of topics with decisions on the lines. You can step back through earlier responses.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f3f5f6;--card:#fff;--ink:#17232b;--mute:#5d6b74;--line:#b7c2c9;
+  --goal:#0b6e77;--warn:#9a5b00;--ok:#2e7140;--park:#6b7780;--tint:#e3f1f2;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  color-scheme:dark;--bg:#11171b;--card:#1a2227;--ink:#e6edf0;--mute:#9dabb3;--line:#45535c;
+  --goal:#5cc4cd;--warn:#e3ac55;--ok:#7cc48c;--park:#8e9aa2;--tint:#163238;}}
+:root[data-theme="dark"]{
+  color-scheme:dark;--bg:#11171b;--card:#1a2227;--ink:#e6edf0;--mute:#9dabb3;--line:#45535c;
+  --goal:#5cc4cd;--warn:#e3ac55;--ok:#7cc48c;--park:#8e9aa2;--tint:#163238;}
+*{box-sizing:border-box}
+body{margin:0;padding:20px 16px 48px;background:var(--bg);color:var(--ink);font:14px/1.45 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:18px;margin:0}
+button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,.gnode:focus-visible{outline:2px solid var(--goal);outline-offset:2px}
+.nav{display:flex;gap:6px;align-items:center}
+.mute{color:var(--mute)}
+#warnings p{margin:10px 0 0;padding:8px 12px;border-left:4px solid var(--warn);background:var(--card)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;overflow-wrap:anywhere}
+
+/* one colour per branch */
+.c-done{--c:#1f8a4c}.c-found{--c:#2563c9}.c-decide{--c:#b86e00}.c-caveat{--c:#c2364a}.c-park{--c:#64748b}
+.c-x0{--c:#7c4dcc}.c-x1{--c:#0f8b8d}.c-x2{--c:#b93a86}
+:root{--mix:11%}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--mix:22%}
+  :root:not([data-theme="light"]) [class*="c-"]{filter:brightness(1.18)}}
+:root[data-theme="dark"]{--mix:22%}
+:root[data-theme="dark"] [class*="c-"]{filter:brightness(1.18)}
+
+/* response tree: landscape is left to right */
+.tree{display:flex;align-items:center}
+.root{flex:0 0 clamp(230px,28%,320px);border:2px solid var(--goal);background:var(--tint)}
+.root strong{display:block;font-size:17px;line-height:1.3}
+.root p{margin:6px 0 0}
+.arrows{list-style:none;margin:4px 0 8px;padding:0}
+.arrows li,.leaf{position:relative;padding-left:20px}
+.arrows li::before,.leaf::before{content:"\279C";position:absolute;left:0;color:var(--c);font-weight:700}
+.kids{list-style:none;margin:0;padding:0 0 0 22px;position:relative;flex:1;min-width:0}
+.kids::before{content:"";position:absolute;left:0;top:50%;width:22px;border-top:2px solid var(--c,var(--line))}
+.kid{position:relative;padding:5px 0 5px 20px;display:flex;align-items:center}
+.kid::before{content:"";position:absolute;left:0;top:50%;width:20px;border-top:2px solid var(--c,var(--line))}
+.kid::after{content:"";position:absolute;left:0;top:0;bottom:0;border-left:2px solid var(--spine,var(--line))}
+.kid .kid{--spine:var(--c)}
+.kid:first-child::after{top:50%}
+.kid:last-child::after{bottom:50%}
+.kid:only-child::after{display:none}
+.sec{flex:0 0 172px;font-weight:600;border:2px solid var(--c);background:color-mix(in srgb,var(--c) var(--mix),var(--card))}
+.leaf{padding:8px 12px 8px 32px;border-color:color-mix(in srgb,var(--c) 45%,var(--card));background:color-mix(in srgb,var(--c) calc(var(--mix) / 2),var(--card))}
+.leaf::before{left:11px}
+.tag{display:inline-block;font-size:11px;font-weight:600;border:1px solid currentColor;border-radius:4px;padding:0 5px;margin-right:6px}
+.verified{color:var(--ok)}.reported{color:var(--warn)}.assumed{color:var(--park)}
+.small{display:block;font-size:12px;color:var(--mute);margin-top:2px}
+
+/* session map */
+#mapwrap{overflow-x:auto;padding-bottom:8px}
+#map{position:relative;margin:4px auto}
+#map svg{position:absolute;inset:0;color:var(--line)}
+.block{position:absolute;text-align:center}
+.edge{font-size:12px;color:var(--mute);margin-bottom:6px;background:var(--bg);padding:2px 4px}
+.gnode{display:block;width:100%;border:2px solid var(--goal);border-radius:8px;padding:8px;font-weight:600;background:color-mix(in srgb,var(--goal) var(--mix),var(--card))}
+.gnode span{display:block;font-weight:400;font-size:11px;color:var(--mute)}
+.gnode.blocker{border-color:var(--warn);background:color-mix(in srgb,var(--warn) var(--mix),var(--card))}
+.gnode.done{border-color:var(--ok);background:color-mix(in srgb,var(--ok) var(--mix),var(--card))}
+.gnode.parked{border:2px dashed var(--park);color:var(--mute);background:var(--card)}
+.gnode.here{box-shadow:0 0 0 4px var(--goal)}
+details{margin-top:24px}
+.tabs{display:flex;gap:4px;margin:16px 0;border-bottom:1px solid var(--line)}
+.tabs button{border:0;background:none;border-radius:0;border-bottom:3px solid transparent;margin-bottom:-1px;padding:8px 12px;font-weight:600;color:var(--mute)}
+.tabs button[aria-selected="true"]{border-bottom-color:var(--goal);color:var(--ink)}
+[hidden]{display:none!important}
+
+/* portrait or narrow: top to bottom */
+@media (orientation:portrait),(max-width:759px){
+  main{max-width:760px}
+  .tree{flex-direction:column;align-items:stretch}
+  .root{flex:none}
+  .block{text-align:left}
+  .kids{padding-left:14px}
+  .kids::before{display:none}
+  .kid{padding-left:14px;align-items:flex-start}
+  .kid::before{top:24px;width:14px}
+  .kid::after,.kid:first-child::after{top:0}
+  .kid:last-child::after{bottom:auto;height:24px}
+  .kid:only-child::after{display:block}
+  .kid:has(>.kids){flex-direction:column;align-items:stretch}
+  .sec{flex:none;align-self:flex-start}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Session compass</h1>
+    <div class="nav">
+      <button id="prev" aria-label="Previous response">&#8592;</button>
+      <span id="pos" class="mute">Loading…</span>
+      <button id="next" aria-label="Next response">&#8594;</button>
+      <button id="latest">Latest</button>
+    </div>
+  </header>
+  <div id="warnings"></div>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-response-tree" aria-controls="view-response-tree">Response Tree</button>
+    <button role="tab" id="tab-session-map" aria-controls="view-session-map">Session Map</button>
+  </div>
+  <section id="view-response-tree" role="tabpanel" aria-labelledby="tab-response-tree">
+    <div id="tree"></div>
+  </section>
+  <section id="view-session-map" role="tabpanel" aria-labelledby="tab-session-map" hidden>
+    <p class="mute">Teal is on goal, amber is a blocker, green is done, dashed is parked. The ringed box is the topic of the response you are viewing. Select a box to open its latest response in the Response Tree.</p>
+    <div id="mapwrap"><div id="map"></div></div>
+    <details><summary>Changes to the main goal</summary><div id="changes"></div></details>
+  </section>
+</main>
+
+<script>
+// Renderer only. Agents never edit this file; they edit the data (see RULES.md).
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const list = v => Array.isArray(v) ? v : (v ? [v] : []);
+let data = null, sel = null, loadError = '';
+const VIEWS = ['response-tree', 'session-map'];
+let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : VIEWS[0];
+function show(v) {
+  view = v;
+  VIEWS.forEach(n => { $('view-' + n).hidden = n !== v; $('tab-' + n).setAttribute('aria-selected', n === v); });
+  try { history.replaceState(null, '', '#' + v); } catch (e) {}
+  if (data) draw();
+}
+
+function nodesUpTo(i) {
+  const map = new Map();
+  data.turns.slice(0, i + 1).forEach(t => {
+    const touched = new Set(list(t.nodes).map(n => n.id).concat(t.topic || []));
+    list(t.nodes).forEach(n => map.set(n.id, { turns: [], ...map.get(n.id), ...n }));
+    touched.forEach(id => map.get(id)?.turns.push(t.n));
+  });
+  return map;
+}
+
+function leafNode(item) {
+  const o = typeof item === 'string' ? { text: item } : item;
+  const box = el('div', 'box leaf');
+  if (o.basis) box.append(el('span', 'tag ' + (['verified','reported','assumed'].includes(o.basis) ? o.basis : 'assumed'), o.basis));
+  box.append(o.text || '');
+  if (o.evidence) box.append(el('span', 'small', 'Evidence: ' + o.evidence));
+  if (o.choice) box.append(el('span', 'small', 'Decided: ' + o.choice));
+  return box;
+}
+
+function drawTree(t, nodes) {
+  const f = data.focus || {};
+  const tree = el('div', 'tree'), root = el('div', 'box root');
+  root.append(el('span', 'small', 'Main focus'), el('strong', null, f.title || '(no main focus set)'));
+  if (list(f.doneWhen).length) {
+    root.append(el('span', 'small', 'Done when' + (f.confirmed ? '' : ' (proposed, not yet confirmed by you)')));
+    const ul = el('ul', 'arrows'), hues = ['c-done','c-found','c-x0','c-decide','c-x2'];
+    list(f.doneWhen).forEach((d, i) => ul.append(el('li', hues[i % hues.length], d))); root.append(ul);
+  }
+  root.append(el('span', 'small', 'This response in brief'), el('p', null, t.tldr || ''));
+  const parked = list(t.nodes).filter(n => n.status === 'parked').map(n => ({ text: (nodes.get(n.id) || n).label, evidence: null, choice: n.decided }));
+  const sections = [
+    ['done', '\u2705', 'What was done', t.done], ['found', '\u{1F50D}', 'What was discovered', t.found],
+    ['decide', '\u{1F914}', 'Decisions to make', t.decide], ['caveat', '\u26A0\uFE0F', 'Caveats', t.caveats],
+    ['park', '\u{1F17F}\uFE0F', 'Parked, not doing now', parked],
+    ...list(t.extra).map((x, i) => ['x' + (i % 3), x.emoji || '\u{1F4CC}', x.title, x.items])];
+  const kids = el('ul', 'kids');
+  sections.filter(s => list(s[3]).length).forEach(([hue, icon, title, items]) => {
+    const li = el('li', 'kid c-' + hue), sub = el('ul', 'kids');
+    list(items).forEach(it => { const k = el('li', 'kid'); k.append(leafNode(it)); sub.append(k); });
+    li.append(el('div', 'box sec', icon + ' ' + title), sub); kids.append(li);
+  });
+  tree.append(root); if (kids.children.length) tree.append(kids);
+  $('tree').replaceChildren(tree);
+}
+
+// Same test as the CSS: landscape and wide draws left to right, otherwise an indented top-to-bottom outline.
+const stacked = () => matchMedia('(orientation:portrait),(max-width:759px)').matches;
+
+function drawMap(t, nodes) {
+  const host = $('map');
+  host.replaceChildren(); host.style.width = '';
+  const children = new Map(), roots = [], avail = $('mapwrap').clientWidth, tall = stacked();
+  nodes.forEach(n => {
+    let p = n.from, seen = new Set([n.id]);           // guard against loops
+    while (p && nodes.has(p) && !seen.has(p)) { seen.add(p); p = nodes.get(p).from; }
+    if (n.from && nodes.has(n.from) && !(p && seen.has(p))) children.set(n.from, [...(children.get(n.from) || []), n.id]);
+    else roots.push(n.id);
+  });
+  const kidsOf = id => children.get(id) || [];
+  const box = new Map(), W = 210, GX = 44, GY = 16, INDENT = 26;
+  const make = (id, depth) => {
+    const n = nodes.get(id), block = el('div', 'block');
+    const words = [n.happened, n.decided && '\u279C ' + n.decided].filter(Boolean).join(' ');
+    if (words) block.append(el('div', 'edge', words));
+    const status = ['blocker','done','parked'].includes(n.status) ? n.status : '';
+    const b = el('button', 'gnode ' + status + (id === t.topic ? ' here' : ''), n.label || id);
+    b.append(el('span', null, (n.status || 'on goal') + (n.turns.length ? ' \u00B7 response ' + n.turns.join(', ') : '')));
+    b.onclick = () => { const last = n.turns.at(-1); if (last != null) { sel = data.turns.findIndex(x => x.n === last); show('response-tree'); } };
+    block.append(b);
+    const x = tall ? Math.min(depth, 6) * INDENT + 4 : depth * (W + GX) + 4;
+    const w = tall ? Math.min(420, avail - x - 6) : W;
+    block.style.left = x + 'px'; block.style.width = w + 'px'; host.append(block);
+    box.set(id, { el: block, btn: b, x, w, h: block.offsetHeight });
+    kidsOf(id).forEach(k => make(k, depth + 1));
+  };
+  roots.forEach(r => make(r, 0));
+  let height = 4;
+  const setY = (p, y) => { p.y = y; p.el.style.top = y + 'px'; };
+  if (tall) {
+    const place = id => { const p = box.get(id); setY(p, height); height += p.h + GY; kidsOf(id).forEach(place); };
+    roots.forEach(place);
+  } else {
+    const sum = ids => ids.reduce((a, k) => a + size(k) + GY, -GY);
+    const size = id => Math.max(box.get(id).h, kidsOf(id).length ? sum(kidsOf(id)) : 0);
+    const place = (id, top) => {
+      const p = box.get(id), kids = kidsOf(id), total = size(id);
+      setY(p, top + (total - p.h) / 2);
+      let y = top + (total - (kids.length ? sum(kids) : 0)) / 2;
+      kids.forEach(k => { place(k, y); y += size(k) + GY; });
+    };
+    roots.forEach(r => { place(r, height); height += size(r) + GY; });
+  }
+  const width = Math.max(...[...box.values()].map(p => p.x + p.w)) + 6;
+  host.style.width = width + 'px'; host.style.height = height + 'px';
+  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', width); svg.setAttribute('height', height);
+  const mid = p => p.y + p.btn.offsetTop + p.btn.offsetHeight / 2;
+  children.forEach((kids, id) => kids.forEach(k => {
+    const a = box.get(id), b = box.get(k), path = document.createElementNS(NS, 'path');
+    let d;
+    if (tall) d = `M${a.x + 12} ${a.y + a.h}V${mid(b)}H${b.x - 1}`;
+    else { const x1 = a.x + a.w, x2 = b.x - 1, m = (x1 + x2) / 2; d = `M${x1} ${mid(a)}C${m} ${mid(a)} ${m} ${mid(b)} ${x2} ${mid(b)}`; }
+    path.setAttribute('d', d); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '2');
+    svg.append(path);
+  }));
+  host.prepend(svg);
+}
+
+function check(t, nodes) {
+  const w = [];
+  if (!data.focus?.title) w.push('No main focus is set.');
+  if (!t.tldr) w.push('This response has no TLDR.');
+  if (!nodes.has(t.topic)) w.push('This response is not attached to any topic on the map, so it may have drifted.');
+  nodes.forEach(n => {
+    if (n.from && !nodes.has(n.from)) w.push(`"${n.label}" points to a topic that does not exist: ${n.from}`);
+    if (n.status === 'blocker' && !n.why) w.push(`"${n.label}" is marked as a blocker but does not say why the goal depends on it.`);
+  });
+  if (list(t.found).some(x => !x.basis)) w.push('A finding is not labelled verified, reported or assumed.');
+  if (list(data.focus?.changes).some(c => !c.userSaid)) w.push('The main goal was changed without recording your words approving it.');
+  return w;
+}
+
+function draw() {
+  const warn = $('warnings'); warn.replaceChildren();
+  if (loadError) warn.append(el('p', null, loadError));
+  const turns = data?.turns || [];
+  if (!turns.length) { $('pos').textContent = 'No responses yet'; $('tree').replaceChildren(); $('map').replaceChildren(); return; }
+  const i = sel == null ? turns.length - 1 : Math.min(sel, turns.length - 1), t = turns[i], nodes = nodesUpTo(i);
+  $('pos').textContent = `Response ${i + 1} of ${turns.length}`;
+  $('prev').disabled = i === 0; $('next').disabled = $('latest').disabled = i === turns.length - 1;
+  check(t, nodes).forEach(m => warn.append(el('p', null, m)));
+  drawTree(t, nodes);
+  if (view === 'session-map') drawMap(t, nodes);   // boxes can only be measured while visible
+  const ch = list(data.focus?.changes);
+  $('changes').replaceChildren(...(ch.length ? ch.map(c => el('p', null, `Response ${c.turn}: was "${c.was}". You said: "${c.userSaid || ''}"`)) : [el('p', 'mute', 'The main goal has not changed.')]));
+}
+
+const step = d => { const n = data.turns.length - 1, i = (sel == null ? n : sel) + d; sel = i >= n ? null : Math.max(0, i); draw(); };
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('latest').onclick = () => { sel = null; draw(); };
+
+VIEWS.forEach(n => $('tab-' + n).onclick = () => show(n));
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (VIEWS.includes(h)) show(h); });
+show(view);
+let resizing;
+window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { if (data) draw(); }, 150); });
+
+// File mode: reload session-data.js every 2 seconds and redraw only when it changed.
+function fileMode() {
+  let last = '';
+  const load = () => {
+    window.SESSION = undefined;
+    const s = document.createElement('script');
+    const finish = () => {
+      s.remove();
+      const next = window.SESSION, key = JSON.stringify(next) || 'broken';
+      if (key !== last) {
+        last = key;
+        loadError = next ? '' : 'Could not read session-data.js. Check that it sits next to this page and has no syntax error.';
+        if (next) data = { ...next, turns: list(next.turns).filter(Boolean) };
+        draw();
+      }
+      setTimeout(load, 2000);
+    };
+    s.onload = s.onerror = finish;
+    s.src = 'session-data.js?t=' + Date.now();
+    document.head.append(s);
+  };
+  load();
+}
+
+// Live mode (published on Claude): rows in the page's database redraw as they are written.
+async function start() {
+  if (!window.claude?.use) return fileMode();
+  const db = await window.claude.use('db');
+  if (!db) { loadError = 'The live record is not available in this view. Sign in to Claude and open the page again.'; return draw(); }
+  data = { focus: null, turns: [] };
+  const fail = () => { loadError = 'Could not read the live record. Reload the page to try again.'; draw(); };
+  db.doc('session/focus').onSnapshot(s => { data.focus = s.exists ? s.data() : null; draw(); }, fail);
+  db.collection('turns').onSnapshot(q => { data.turns = q.docs.map(d => d.data()).sort((a, b) => a.n - b.n); draw(); }, fail);
+}
+start();
+</script>
+</body>
+</html>
