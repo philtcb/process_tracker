@@ -56,6 +56,11 @@
           },
           {
             "type": "command",
+            "command": "sh ${CLAUDE_PROJECT_DIR}/.claude/hooks/compass_session.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "sh ${CLAUDE_PROJECT_DIR}/.claude/scripts/cloud-setup.sh",
             "timeout": 600,
             "statusMessage": "Fetching Rust dependencies for the cloud session..."
