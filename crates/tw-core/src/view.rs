@@ -19,6 +19,8 @@ pub enum Style {
     Dim,
     /// Reverse video, bold.
     Reverse,
+    /// A command's name: bold, in the accent colour.
+    Title,
 }
 
 /// A run of text in one style.
@@ -82,7 +84,7 @@ struct Row {
     steps: usize,
 }
 
-/// A title in bold, with the leading folders of any path dimmed.
+/// A title in the command style, with the leading folders of any path dimmed.
 fn title_segments(title: &str) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut push = |text: &str, style: Style| match out.last_mut() {
@@ -93,7 +95,7 @@ fn title_segments(title: &str) -> Vec<Segment> {
     for word in title.split_inclusive(' ') {
         let cut = word.trim_end().rfind('/').map_or(0, |i| i + 1);
         push(&word[..cut], Style::Dim);
-        push(&word[cut..], Style::Bold);
+        push(&word[cut..], Style::Title);
     }
     out
 }
@@ -521,7 +523,7 @@ mod tests {
                 segment("▸ RUNNING", Style::Reverse),
                 segment(" ", Style::Plain),
                 segment("dist/", Style::Dim),
-                segment("index.js serve", Style::Bold),
+                segment("index.js serve", Style::Title),
                 segment(" ", Style::Plain),
                 segment("(0:03)", Style::Dim),
             ]
@@ -533,14 +535,14 @@ mod tests {
         assert_eq!(
             title_segments("curl https://x.com/a/data.json"),
             [
-                segment("curl ", Style::Bold),
+                segment("curl ", Style::Title),
                 segment("https://x.com/a/", Style::Dim),
-                segment("data.json", Style::Bold),
+                segment("data.json", Style::Title),
             ]
         );
         assert_eq!(
             title_segments("c++ a.cc"),
-            [segment("c++ a.cc", Style::Bold)]
+            [segment("c++ a.cc", Style::Title)]
         );
     }
 

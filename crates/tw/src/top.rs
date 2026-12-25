@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::style::{Modifier, Style as SpanStyle};
+use ratatui::style::{Color, Modifier, Style as SpanStyle};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -86,6 +86,9 @@ fn to_line(line: StyledLine) -> Line<'static> {
                 Style::Plain => SpanStyle::new(),
                 Style::Bold => SpanStyle::new().add_modifier(Modifier::BOLD),
                 Style::Dim => SpanStyle::new().add_modifier(Modifier::DIM),
+                Style::Title => SpanStyle::new()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
                 Style::Reverse => {
                     SpanStyle::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
                 }
@@ -173,10 +176,16 @@ mod tests {
                 text: "b".into(),
                 style: Style::Dim,
             },
+            tw_core::Segment {
+                text: "c".into(),
+                style: Style::Title,
+            },
         ]);
         let reverse = line.spans[0].style.add_modifier;
         assert_eq!(reverse, Modifier::REVERSED | Modifier::BOLD);
         assert_eq!(line.spans[1].style.add_modifier, Modifier::DIM);
+        assert_eq!(line.spans[2].style.fg, Some(Color::Cyan));
+        assert_eq!(line.spans[2].style.add_modifier, Modifier::BOLD);
     }
 
     #[test]
