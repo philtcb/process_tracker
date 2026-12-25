@@ -69,3 +69,6 @@ When the window is too short and steps are cut inside a nested group, a `├─`
 
 ### B? · Bunched interpreter flags don't hide the script name
 `python3 -uW ignore job.py` is titled `ignore`, and `bash -euo pipefail build.sh` is titled `pipefail`, because bunched interpreter flags aren't matched against their value letter (`crates/tw-core/src/unwrap.rs`, runner flags). Wrapper flags already handle this (`bunch_takes_next`).
+
+### B? · tw top stays under 1% CPU on slower Macs
+On some GitHub Mac runners the optimised CPU test measured 9.3 ms per refresh against the 10 ms limit, with 7.6 ms spent reading every process's command line (477 processes); another runner measured 3.3 ms, the owner's Mac 6.44 ms. Read command lines and folders only for processes on a terminal, their descendants and their parents (designed earlier as `needs_details` / `snapshot_for_jobs`; `crates/tw-platform/src/macos.rs`), proving `tw ls` picks the same jobs either way.
