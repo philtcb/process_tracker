@@ -16,59 +16,59 @@ else is not a backlog item.
 
 ## Open
 
-### B? · `sudo` jobs show their real command under plain `tw ls`
+### B1 · `sudo` jobs show their real command under plain `tw ls`
 Under plain `tw ls`, `sudo npm install` shows as `sudo node · web-app`, and `sudo bash build.sh` is not listed at all (it cannot be told apart from `sudo -s`). Outcome wanted: both show as `npm install · web-app` / `build.sh · <project>` without the user typing `sudo tw ls`. macOS lets only root read a `sudo` process's arguments (xnu `bsd/kern/kern_sysctl.c` sysctl_procargsx effective-UID check), so this needs a root helper or the optional shell hook (`docs/DESIGN.md` section 4.6).
 
-### B? · `tw top` gives a short error when its output isn't a terminal
+### B2 · `tw top` gives a short error when its output isn't a terminal
 `tw top | cat` (or with output redirected) crashes with a panic message instead of a one-line `tw:` error and exit 1. `ratatui::init()` panics when stdout isn't a terminal (`crates/tw/src/top.rs:20`); `ratatui::try_init()` returns an error instead.
 
-### B? · `tw top` doesn't flash "No jobs" on start or show frozen rows after an error
+### B3 · `tw top` doesn't flash "No jobs" on start or show frozen rows after an error
 On start, the first screen briefly says no jobs are running, because the first process scan is thrown away (`crates/tw/src/top.rs:16`, `:44`). After a failed scan, the last rows stay on screen with frozen times next to the error (`crates/tw/src/top.rs:54`).
 
-### B? · Job rows line up when a title has wide characters
+### B4 · Job rows line up when a title has wide characters
 A title containing Chinese, Japanese or Korean characters or emoji pushes its row's columns out of line in `tw ls` and `tw top`, because column widths count characters, not display width (`crates/tw-core/src/view.rs:7-19`, `crates/tw-core/src/format.rs:15-34`).
 
-### B? · An idle `tw top` job doesn't flash "working" when a helper exits
+### B5 · An idle `tw top` job doesn't flash "working" when a helper exits
 When an idle helper process of a job exits, macOS adds its whole lifetime CPU time to its parent at once, so the job shows `working` for one tick and its quiet counter restarts (`crates/tw-core/src/tracker.rs:65-77`).
 
-### B? · Partly root-owned jobs don't show "quiet" while busy
+### B6 · Partly root-owned jobs don't show "quiet" while busy
 In `sudo make | tee log` under plain `tw top`, only the readable processes (`tee`) are measured, so the job can show `quiet` while `make` works (`crates/tw-core/src/tracker.rs:98-102`). It should show `—` or `working`.
 
-### B? · A job stopped with Ctrl-Z in a just-opened shell still shows "paused"
+### B7 · A job stopped with Ctrl-Z in a just-opened shell still shows "paused"
 A job stopped with Ctrl-Z becomes a background group; if its shell started less than 1 second before the job, the shell-startup-helper rule drops it, so it vanishes instead of showing `paused` (`crates/tw-core/src/select.rs:225-231`). Rare.
 
-### B? · `tsx watch src/index.ts` is titled after the script, not `watch`
+### B8 · `tsx watch src/index.ts` is titled after the script, not `watch`
 `tsx` treats its `watch` subcommand as the script, so the job shows as `watch index.ts` instead of `index.ts` (`crates/tw-core/src/unwrap.rs:263`).
 
-### B? · Shell scripts started with combined flags show the right script name
+### B9 · Shell scripts started with combined flags show the right script name
 `bash -eo pipefail deploy.sh` shows as `pipefail deploy.sh`: a combined flag like `-eo` isn't recognised as taking the next word, so `pipefail` is taken as the script (`crates/tw-core/src/unwrap.rs:179`, `:224`). `bash -e -o pipefail deploy.sh` is titled correctly.
 
-### B? · `tw top` stays cheap on a Mac where a terminal can't be named
+### B10 · `tw top` stays cheap on a Mac where a terminal can't be named
 A terminal whose name `devname` can't find is looked up again for every process on it at every refresh, so `tw top`'s CPU climbs back toward the old 1.6% on such a Mac (`crates/tw-platform/src/macos.rs:268`). Remember a failed lookup for one snapshot, or for a few seconds.
 
-### B? · Child steps follow the 5-second rule again
+### B11 · Child steps follow the 5-second rule again
 For the first child-steps build, steps show from the first refresh that sees them, so the owner can check that child processes are found. Afterwards, steps should follow the design's 5-second rule like jobs do (`docs/DESIGN.md` §5, §5.3), so short helpers don't flood `tw top`.
 
-### B? · Homebrew's curl step gets a real title
+### B12 · Homebrew's curl step gets a real title
 With Homebrew-style arguments (`curl --disable --cookie /dev/null …`), the title rule gives `curl null`, because `/dev/null` is taken as the subject. Titles should skip `/dev/` paths (`crates/tw-core/src/title.rs`).
 
-### B? · A step that detaches from its job doesn't show as DONE while still running
+### B13 · A step that detaches from its job doesn't show as DONE while still running
 A child that leaves the job's process group and is re-parented (e.g. a compiler cache or build daemon started with `setsid`) is marked `✓ DONE` in `tw top` while it is still running, because finished steps are judged only from the job's members (`crates/tw-core/src/steps.rs`, finished-step tracking).
 
-### B? · Tree lines stay closed when tw top cuts steps on a short screen
+### B14 · Tree lines stay closed when tw top cuts steps on a short screen
 When the window is too short and steps are cut inside a nested group, a `├─` or `│` is left with no sibling above a root-level `… N more steps` line (`crates/tw-core/src/view.rs`, row fitting).
 
-### B? · Interpreter flags that take a value don't become the script name
+### B15 · Interpreter flags that take a value don't become the script name
 `node --max-old-space-size 4096 build.js` is titled `4096 build.js`, because that flag isn't in node's value-flag list (`crates/tw-core/src/unwrap.rs`, runner flags). The same applies to other interpreters' unlisted value flags.
 
-### B? · env's long options don't leak into titles
+### B16 · env's long options don't leak into titles
 `env --unset FOO make` is titled `FOO make`, because env's long options (`--unset`, `--chdir`) aren't known to take a value (`crates/tw-core/src/unwrap.rs`, env wrapper).
 
-### B? · A password inside a URL never shows in a title
+### B17 · A password inside a URL never shows in a title
 `curl https://user:pass@x.com/file` is titled `curl user:pass@x.com`: the URL rule keeps the user and password part (`crates/tw-core/src/title.rs`). Titles should drop anything before `@` in a URL.
 
-### B? · Bunched interpreter flags don't hide the script name
+### B18 · Bunched interpreter flags don't hide the script name
 `python3 -uW ignore job.py` is titled `ignore`, and `bash -euo pipefail build.sh` is titled `pipefail`, because bunched interpreter flags aren't matched against their value letter (`crates/tw-core/src/unwrap.rs`, runner flags). Wrapper flags already handle this (`bunch_takes_next`).
 
-### B? · tw top stays under 1% CPU on slower Macs
+### B19 · tw top stays under 1% CPU on slower Macs
 On some GitHub Mac runners the optimised CPU test measured 9.3 ms per refresh against the 10 ms limit, with 7.6 ms spent reading every process's command line (477 processes); another runner measured 3.3 ms, the owner's Mac 6.44 ms. Read command lines and folders only for processes on a terminal, their descendants and their parents (designed earlier as `needs_details` / `snapshot_for_jobs`; `crates/tw-platform/src/macos.rs`), proving `tw ls` picks the same jobs either way.
