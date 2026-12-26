@@ -1,6 +1,6 @@
 //! macOS process reader built on `sysctl` and `proc_pidinfo`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, OsStr};
 use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
@@ -13,7 +13,7 @@ use tw_core::{ProcRecord, Snapshot, Tty, Usage, NODEV};
 
 use crate::kinfo::{kinfo_proc, KINFO_PROC_SIZE};
 use crate::procargs::parse_procargs2;
-use crate::{PlatformError, SnapshotStats};
+use crate::{near_a_terminal, PlatformError, SnapshotStats};
 
 /// `p_stat` value of a zombie process.
 const SZOMB: i8 = 5;
@@ -33,8 +33,18 @@ pub fn snapshot() -> Result<Snapshot, PlatformError> {
     snapshot_with_stats().map(|(snapshot, _)| snapshot)
 }
 
+/// Takes a snapshot that reads argv and cwd for every process, not only those near a terminal.
+pub fn snapshot_full() -> Result<Snapshot, PlatformError> {
+    read_snapshot(true).map(|(snapshot, _)| snapshot)
+}
+
 /// Takes a snapshot one phase at a time, measuring what each phase costs.
 pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError> {
+    read_snapshot(false)
+}
+
+/// Builds a snapshot, reading argv and cwd for all processes or only those near a terminal.
+fn read_snapshot(read_all: bool) -> Result<(Snapshot, SnapshotStats), PlatformError> {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -64,15 +74,21 @@ pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError>
     stats.list.succeeded = 1;
     let listed = thread_cpu_ns();
 
+    let wanted = if read_all {
+        vec![true; procs.len()]
+    } else {
+        let has_terminal: Vec<bool> = devs.iter().map(|&dev| dev != NODEV).collect();
+        near_a_terminal(&procs, &has_terminal)
+    };
     let mut args_buf = vec![0u8; arg_max()];
-    for p in &mut procs {
+    for (p, _) in procs.iter_mut().zip(&wanted).filter(|(_, &w)| w) {
         p.argv = read_argv(p.pid, &mut args_buf);
         stats.argv.tried += 1;
         stats.argv.succeeded += u64::from(!p.argv.is_empty());
     }
     let argv_done = thread_cpu_ns();
 
-    for p in &mut procs {
+    for (p, _) in procs.iter_mut().zip(&wanted).filter(|(_, &w)| w) {
         p.cwd = read_cwd(p.pid);
         stats.cwd.tried += 1;
         stats.cwd.succeeded += u64::from(p.cwd.is_some());
@@ -80,8 +96,10 @@ pub fn snapshot_with_stats() -> Result<(Snapshot, SnapshotStats), PlatformError>
     let cwd_done = thread_cpu_ns();
 
     let mut names = TTY_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    // Terminals that could not be named, so each is asked about only once per snapshot.
+    let mut unnamed = HashSet::new();
     for (p, &dev) in procs.iter_mut().zip(&devs) {
-        let found = tty_for(dev, &mut names);
+        let found = tty_for(dev, &mut names, &mut unnamed);
         if let Some((tty, remembered)) = &found {
             stats.tty.tried += 1;
             stats.tty.succeeded += u64::from(!tty.name.starts_with("tty?"));
@@ -251,7 +269,11 @@ fn ticks_to_ns(ticks: u64) -> u64 {
 }
 
 /// Names a terminal device (and says whether the name came from memory), or None for "no controlling terminal".
-fn tty_for(dev: i32, names: &mut HashMap<i32, String>) -> Option<(Tty, bool)> {
+fn tty_for(
+    dev: i32,
+    names: &mut HashMap<i32, String>,
+    unnamed: &mut HashSet<i32>,
+) -> Option<(Tty, bool)> {
     if dev == NODEV {
         return None;
     }
@@ -264,8 +286,14 @@ fn tty_for(dev: i32, names: &mut HashMap<i32, String>) -> Option<(Tty, bool)> {
             true,
         ));
     }
+    if unnamed.contains(&dev) {
+        let name = terminal_name(None, dev);
+        return Some((Tty { dev, name }, true));
+    }
     let name = look_up_name(dev);
-    if !name.starts_with("tty?") {
+    if name.starts_with("tty?") {
+        unnamed.insert(dev);
+    } else {
         names.insert(dev, name.clone());
     }
     Some((Tty { dev, name }, false))

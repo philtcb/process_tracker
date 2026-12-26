@@ -10,7 +10,8 @@ use tw_core::{Job, Liveness, StepTracker, Tracker};
 
 #[test]
 fn snapshot_contains_this_process() {
-    let snap = tw_platform::snapshot().expect("snapshot");
+    // The test run may have no terminal, so ask for every command line and folder.
+    let snap = tw_platform::snapshot_full().expect("snapshot");
     let me = snap
         .procs
         .iter()
@@ -131,4 +132,33 @@ fn a_finished_step_stays_beside_the_running_ones() {
     assert_eq!(late.len(), 2, "{late:?}");
     assert!(late[0].starts_with("├─ ▸ RUNNING sleep ×2 ("), "{late:?}");
     assert!(late[1].starts_with("└─ ✓ DONE sleep 8 ("), "{late:?}");
+}
+
+#[test]
+fn reading_less_finds_the_same_jobs_titles_and_steps() {
+    // The second step leaves the terminal, so it is found only as a descendant.
+    let job = InTerminal::start(&[
+        "sh",
+        "-c",
+        r#"sleep 30 & perl -MPOSIX -e "POSIX::setsid(); exec q(sleep), 31" & wait"#,
+    ]);
+    std::thread::sleep(Duration::from_secs(6));
+    let narrow = tw_platform::snapshot().expect("snapshot");
+    let mut full = tw_platform::snapshot_full().expect("full snapshot");
+    // Ages are measured from the same moment in both.
+    full.now_secs = narrow.now_secs;
+
+    let [narrow, full] = [narrow, full].map(|mut snap| {
+        reparent(&mut snap, &[job.pid]);
+        let mut jobs = tw_core::select_jobs(&snap, tw_platform::real_uid(), &|d: &Path| {
+            d.join(".git").exists()
+        });
+        jobs.retain(|j| j.pid == job.pid);
+        let steps = tw_core::build_steps(&snap, &jobs);
+        (jobs, steps)
+    });
+
+    assert_eq!(full.0.len(), 1, "no job {}", job.pid);
+    assert_eq!(full.1[0].len(), 2, "{:?}", full.1);
+    assert_eq!(narrow, full);
 }
