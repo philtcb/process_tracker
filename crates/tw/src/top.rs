@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -13,12 +13,23 @@ const TICK: Duration = Duration::from_secs(1);
 
 /// Runs the live view until the user quits.
 pub fn run() -> ExitCode {
+    if !io::stdout().is_terminal() {
+        eprintln!("tw: tw top needs a terminal");
+        return ExitCode::from(1);
+    }
     // Fail before touching the screen where the platform is unsupported.
     if let Err(e) = tw_platform::snapshot() {
         eprintln!("tw: {e}");
         return ExitCode::from(1);
     }
-    let mut terminal = ratatui::init();
+    let mut terminal = match ratatui::try_init() {
+        Ok(terminal) => terminal,
+        Err(e) => {
+            ratatui::restore();
+            eprintln!("tw: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let result = event_loop(&mut terminal);
     ratatui::restore();
     match result {

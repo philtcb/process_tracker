@@ -6,8 +6,8 @@ use crate::record::{ProcRecord, Snapshot};
 use crate::title::{project_name, title};
 use crate::unwrap::{is_interactive_shell, program_name, unwrap, Command};
 
-/// Jobs younger than this are not listed.
-const MIN_AGE_SECS: i64 = 5;
+/// Jobs and steps younger than this are not listed.
+pub(crate) const MIN_AGE_SECS: i64 = 5;
 /// A group this close to its parent shell's start is a shell startup helper.
 const HELPER_WINDOW_SECS: i64 = 1;
 
@@ -221,9 +221,10 @@ pub fn select_jobs(
             continue;
         }
 
-        // Step 5: shell startup helpers.
+        // Step 5: shell startup helpers; a stopped group is one the user paused.
         let foreground = leader.tty.is_some() && leader.pgid == leader.tpgid;
-        if !foreground {
+        let stopped = members.iter().all(|m| m.stopped);
+        if !foreground && !stopped {
             if let Some(parent) = tree.by_pid.get(&leader.ppid) {
                 if is_shell(parent) && leader.start_secs - parent.start_secs <= HELPER_WINDOW_SECS {
                     continue;
@@ -394,6 +395,14 @@ mod tests {
         let jobs = run(vec![shell(), helper, bg]);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].pid, 21);
+    }
+
+    #[test]
+    fn a_stopped_job_in_a_new_shell_is_not_a_helper() {
+        let mut paused = proc(20, 10, 20, 1, "sleep 400", "sleep");
+        paused.tpgid = 10;
+        paused.stopped = true;
+        assert_eq!(run(vec![shell(), paused]).len(), 1);
     }
 
     #[test]

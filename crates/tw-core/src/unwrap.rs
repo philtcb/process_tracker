@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// What a job's argv really runs, after wrappers and interpreters are peeled off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -78,6 +80,17 @@ const SUDO_VALUE_FLAGS: &[&str] = &[
     "--chroot",
 ];
 
+/// The env flags whose value is the next argument.
+const ENV_VALUE_FLAGS: &[&str] = &[
+    "-u",
+    "-C",
+    "-S",
+    "-P",
+    "--unset",
+    "--chdir",
+    "--split-string",
+];
+
 /// Returns what follows a wrapper and its own flags, or None if `name` is no wrapper.
 fn skip_wrapper<'a>(name: &str, rest: &'a [String]) -> Option<&'a [String]> {
     match name {
@@ -85,7 +98,7 @@ fn skip_wrapper<'a>(name: &str, rest: &'a [String]) -> Option<&'a [String]> {
         "env" => {
             let mut cur = rest;
             loop {
-                let next = skip_assignments(skip_flags(cur, &["-u", "-C", "-S", "-P"]));
+                let next = skip_assignments(skip_flags(cur, ENV_VALUE_FLAGS));
                 if next.len() == cur.len() {
                     return Some(cur);
                 }
@@ -144,13 +157,17 @@ fn skip_flags<'a>(args: &'a [String], value_flags: &[&str]) -> &'a [String] {
     &args[i.min(args.len())..]
 }
 
-/// True for bunched flags such as `-Eu` whose value is the next argument, not `-uroot`.
+/// True for bunched flags such as `-Eu` or `+eo` whose value is the next argument, not `-uroot`.
 fn bunch_takes_next(arg: &str, value_flags: &[&str]) -> bool {
-    let Some(letters) = arg.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+    let Some(sign) = arg.chars().next().filter(|c| matches!(c, '-' | '+')) else {
         return false;
     };
+    let letters = &arg[1..];
+    if letters.starts_with('-') {
+        return false;
+    }
     let first_value = letters.char_indices().find(|(_, c)| {
-        let short = format!("-{c}");
+        let short = format!("{sign}{c}");
         value_flags.contains(&short.as_str())
     });
     first_value.is_some_and(|(i, c)| i > 0 && i + c.len_utf8() == letters.len())
@@ -179,6 +196,10 @@ struct Rules {
     /// A flag whose next argument is the script or module.
     target_flag: Option<&'static str>,
     value_flags: &'static [&'static str],
+    /// True when short flags can be written together, as in `-eo`.
+    bunches: bool,
+    /// Letters whose value is the rest of the bunch, as in `-MDBI`.
+    attached_letters: &'static str,
 }
 
 enum Scan<'a> {
@@ -196,31 +217,79 @@ const PYTHON_RULES: Rules = Rules {
     one_liner: |a| a == "-c",
     target_flag: Some("-m"),
     value_flags: &["-W", "-X", "-Q", "--check-hash-based-pycs"],
+    bunches: true,
+    attached_letters: "",
 };
+/// Node's value-taking flags, followed by any that a tool built on node adds.
+macro_rules! node_value_flags {
+    ($($extra:literal),*) => {
+        &[
+            "-r",
+            "--require",
+            "--import",
+            "--loader",
+            "--experimental-loader",
+            "--env-file",
+            "--env-file-if-exists",
+            "--inspect-port",
+            "--debug-port",
+            "--title",
+            "-C",
+            "--conditions",
+            "--input-type",
+            "--watch-path",
+            "--redirect-warnings",
+            "--icu-data-dir",
+            "--openssl-config",
+            "--secure-heap",
+            "--stack-trace-limit",
+            "--disable-warning",
+            $($extra),*
+        ]
+    };
+}
+const NODE_ONE_LINER: fn(&str) -> bool = |a| matches!(a, "-e" | "-p" | "--eval" | "--print");
 const NODE_RULES: Rules = Rules {
-    one_liner: |a| matches!(a, "-e" | "-p" | "--eval" | "--print"),
+    one_liner: NODE_ONE_LINER,
     target_flag: None,
-    value_flags: &["-r", "--require", "--import", "--loader", "--env-file"],
+    value_flags: node_value_flags!(),
+    bunches: false,
+    attached_letters: "",
 };
 const RUBY_RULES: Rules = Rules {
     one_liner: |a| a == "-e",
     target_flag: None,
-    value_flags: &["-I", "-r", "-C", "-x"],
+    value_flags: &["-I", "-r", "-C"],
+    bunches: true,
+    attached_letters: "",
 };
 const PERL_RULES: Rules = Rules {
     one_liner: |a| matches!(a, "-e" | "-E"),
     target_flag: None,
-    value_flags: &["-I", "-M", "-C"],
+    value_flags: &["-I"],
+    bunches: true,
+    attached_letters: "MmCxdDl0iF",
 };
 const SHELL_RULES: Rules = Rules {
     one_liner: |a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'),
     target_flag: None,
     value_flags: &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
+    bunches: true,
+    attached_letters: "",
 };
 const PLAIN_RULES: Rules = Rules {
     one_liner: NO_ONE_LINER,
     target_flag: None,
     value_flags: &[],
+    bunches: false,
+    attached_letters: "",
+};
+const TSX_RULES: Rules = Rules {
+    one_liner: NODE_ONE_LINER,
+    target_flag: None,
+    value_flags: node_value_flags!("--tsconfig", "--ignore", "--include", "--exclude"),
+    bunches: false,
+    attached_letters: "",
 };
 const JAVA_RULES: Rules = Rules {
     one_liner: NO_ONE_LINER,
@@ -235,6 +304,8 @@ const JAVA_RULES: Rules = Rules {
         "--add-opens",
         "--add-exports",
     ],
+    bunches: false,
+    attached_letters: "",
 };
 
 /// Finds the script, module or one-liner in an interpreter's arguments.
@@ -261,7 +332,11 @@ fn scan<'a>(rest: &'a [String], rules: &Rules) -> Scan<'a> {
             return Scan::Nothing;
         }
         if (a.starts_with('-') || a.starts_with('+')) && a.len() > 1 {
-            i += if rules.value_flags.contains(&a) { 2 } else { 1 };
+            let takes_next = rules.value_flags.contains(&a)
+                || (rules.bunches
+                    && !a[1..].contains(|c| rules.attached_letters.contains(c))
+                    && bunch_takes_next(a, rules.value_flags));
+            i += if takes_next { 2 } else { 1 };
             continue;
         }
         return Scan::Script(&rest[i..]);
@@ -293,13 +368,16 @@ fn classify(args: &[String]) -> Command {
     };
     match name.as_str() {
         n if is_python(n) => from_scan(scan(rest, &PYTHON_RULES), "Python one-liner".into(), true),
-        "node" => from_scan(scan(rest, &NODE_RULES), "Node one-liner".into(), false),
+        "node" => match scan(rest, &NODE_RULES) {
+            Scan::Script(s) if is_tsx_entry(&s[0]) => tsx_command(&s[1..]),
+            found => from_scan(found, "Node one-liner".into(), false),
+        },
         "ruby" => from_scan(scan(rest, &RUBY_RULES), "Ruby one-liner".into(), false),
         "perl" => from_scan(scan(rest, &PERL_RULES), "Perl one-liner".into(), false),
         "bash" | "sh" | "zsh" => {
             from_scan(scan(rest, &SHELL_RULES), format!("{name} one-liner"), false)
         }
-        "tsx" => from_scan(scan(rest, &PLAIN_RULES), String::new(), false),
+        "tsx" => tsx_command(rest),
         "deno" => match skip_flags(rest, &[]).split_first() {
             Some((sub, after)) if sub == "run" => {
                 from_scan(scan(after, &PLAIN_RULES), String::new(), false)
@@ -323,6 +401,52 @@ fn classify(args: &[String]) -> Command {
     }
 }
 
+/// True for the file node runs when you type `tsx`.
+fn is_tsx_entry(path: &str) -> bool {
+    program_name(path) == "tsx" || path.ends_with("/tsx/dist/cli.mjs")
+}
+
+/// The script tsx runs, stepping over its `watch` word.
+fn tsx_command(args: &[String]) -> Command {
+    let mut found = scan(args, &TSX_RULES);
+    if let Scan::Script(s) = found {
+        if s[0] == "watch" {
+            found = scan(&s[1..], &TSX_RULES);
+        }
+    }
+    match found {
+        Scan::OneLiner => Command::OneLiner("tsx one-liner".into()),
+        Scan::Script(s) => script_command(s),
+        _ => Command::Repl,
+    }
+}
+
+/// Drops the `user:password@` login from a URL or a `user:password@host` word.
+pub(crate) fn without_login(word: &str) -> Cow<'_, str> {
+    if let Some(scheme_end) = word.find("://").map(|i| i + 3) {
+        let (scheme, rest) = word.split_at(scheme_end);
+        let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        return match rest[..host_end].rfind('@') {
+            Some(at) => Cow::Owned(format!("{scheme}{}", &rest[at + 1..])),
+            None => Cow::Borrowed(word),
+        };
+    }
+    let Some((user, after)) = word.split_once('@') else {
+        return Cow::Borrowed(word);
+    };
+    // An image digest such as `name:tag@sha256:...` is not a login.
+    if !user.contains(':')
+        || user.contains('/')
+        || word.contains(char::is_whitespace)
+        || after.starts_with("sha256:")
+    {
+        return Cow::Borrowed(word);
+    }
+    let host_end = after.find('/').unwrap_or(after.len());
+    let start = after[..host_end].rfind('@').map_or(0, |at| at + 1);
+    Cow::Borrowed(&after[start..])
+}
+
 fn has_script_extension(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| SCRIPT_EXTENSIONS.contains(&ext))
@@ -330,13 +454,14 @@ fn has_script_extension(path: &str) -> bool {
 
 /// A script path becomes its file name and parent folder, keeping the arguments after it.
 fn script_command(argv: &[String]) -> Command {
-    let path = argv[0].as_str();
+    let path = without_login(&argv[0]);
+    let path = path.as_ref();
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-    let name = parts.last().copied().unwrap_or(path).to_string();
+    let name = without_login(parts.last().copied().unwrap_or(path)).into_owned();
     let parent = (parts.len() > 1)
         .then(|| parts[parts.len() - 2])
         .filter(|p| *p != "." && *p != "..")
-        .map(String::from);
+        .map(|p| without_login(p).into_owned());
     Command::Script {
         name,
         parent,
@@ -437,6 +562,106 @@ mod tests {
         assert_eq!(unwrap(&argv("sudo -uroot make")), plain("make", ""));
         assert_eq!(unwrap(&argv("sudo -EH make")), plain("make", ""));
         assert_eq!(unwrap(&argv("env -iu HOME make")), plain("make", ""));
+    }
+
+    #[test]
+    fn env_long_flags_take_their_values() {
+        for line in [
+            "env --unset FOO make",
+            "env --chdir /tmp make",
+            "env --split-string x make",
+            "env --unset=FOO make",
+        ] {
+            assert_eq!(unwrap(&argv(line)), plain("make", ""), "{line}");
+        }
+    }
+
+    #[test]
+    fn bunched_interpreter_flags_take_their_value() {
+        for (line, name) in [
+            ("bash -eo pipefail deploy.sh", "deploy.sh"),
+            ("bash -euo pipefail build.sh", "build.sh"),
+            ("bash +eo pipefail x.sh", "x.sh"),
+            ("python3 -uW ignore job.py", "job.py"),
+            ("python3 -Wignore job.py", "job.py"),
+            ("ruby -x foo.rb", "foo.rb"),
+            ("java -Xshare:dump -jar a.jar", "a.jar"),
+        ] {
+            assert_eq!(unwrap(&argv(line)), script(name), "{line}");
+        }
+        assert_eq!(
+            unwrap(&argv("bash -ec ls")),
+            Command::OneLiner("bash one-liner".into())
+        );
+    }
+
+    #[test]
+    fn node_value_flags_and_tsx_watch() {
+        for line in [
+            "node --inspect-port 9230 build.js",
+            "node --title x build.js",
+            "node -C dev build.js",
+        ] {
+            assert_eq!(unwrap(&argv(line)), script("build.js"), "{line}");
+        }
+        let index = Command::Script {
+            name: "index.ts".into(),
+            parent: Some("src".into()),
+            args: Vec::new(),
+        };
+        for line in [
+            "tsx watch src/index.ts",
+            "tsx --tsconfig x.json watch src/index.ts",
+            "node /w/node_modules/.bin/tsx watch src/index.ts",
+            "node /w/node_modules/tsx/dist/cli.mjs watch src/index.ts",
+        ] {
+            assert_eq!(unwrap(&argv(line)), index, "{line}");
+        }
+    }
+
+    #[test]
+    fn perl_bunched_c_and_m_take_no_word() {
+        for line in [
+            "perl -wC x.pl",
+            "perl -wM x.pl",
+            "perl -I lib x.pl",
+            "perl -wI lib x.pl",
+            "perl -MDBI x.pl",
+            "perl -CI x.pl",
+        ] {
+            assert_eq!(unwrap(&argv(line)), script("x.pl"), "{line}");
+        }
+        assert_eq!(
+            unwrap(&argv("perl -MCGI -e code")),
+            Command::OneLiner("Perl one-liner".into())
+        );
+    }
+
+    #[test]
+    fn tsx_takes_node_flags_and_its_own() {
+        let a = Command::Script {
+            name: "a.ts".into(),
+            parent: Some("src".into()),
+            args: Vec::new(),
+        };
+        for line in [
+            "node /w/node_modules/.bin/tsx --env-file .env src/a.ts",
+            "tsx watch --ignore x src/a.ts",
+            "tsx watch --include x --exclude y src/a.ts",
+        ] {
+            assert_eq!(unwrap(&argv(line)), a, "{line}");
+        }
+        for line in [
+            "node /w/node_modules/.bin/tsx -e code",
+            "tsx --eval code",
+            "tsx watch -e code",
+        ] {
+            assert_eq!(
+                unwrap(&argv(line)),
+                Command::OneLiner("tsx one-liner".into()),
+                "{line}"
+            );
+        }
     }
 
     #[test]

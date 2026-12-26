@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::unwrap::Command;
+use crate::unwrap::{without_login, Command};
 
 /// Script stems that say nothing without their folder.
 const GENERIC_STEMS: &[&str] = &["index", "main", "app", "server", "run", "start", "cli"];
@@ -41,7 +41,8 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
     let mut words = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        let arg = args[i].as_str();
+        let arg = without_login(&args[i]);
+        let arg = arg.as_ref();
         i += 1;
         if arg.starts_with('-') {
             let takes_next = args.get(i).is_some_and(|next| !next.starts_with('-'));
@@ -60,9 +61,9 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
             }
             ArgKind::Word => {
                 words.push(arg.to_string());
-                if let Some(next) = args.get(i) {
-                    if matches!(arg_kind(next), ArgKind::Word) {
-                        words.push(next.clone());
+                if let Some(next) = args.get(i).map(|next| without_login(next)) {
+                    if matches!(arg_kind(&next), ArgKind::Word) {
+                        words.push(next.into_owned());
                     }
                 }
                 return words;
@@ -151,6 +152,27 @@ mod tests {
         let cases = [
             ("curl -s -u admin:hunter2 https://api.x.com/v1", "curl v1"),
             ("curl -fsSL -u user:token https://x.com/a.zip", "curl a.zip"),
+        ];
+        for (line, expected) in cases {
+            let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
+            assert_eq!(title(&unwrap(&argv), None), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn logins_are_never_shown() {
+        let cases = [
+            ("curl https://user:pass@x.com", "curl x.com"),
+            ("curl https://user:pass@x.com/file", "curl file"),
+            ("curl user:pass@host", "curl host"),
+            ("curl user:p!ss@host", "curl host"),
+            ("git push user:pass@host", "git push host"),
+            ("deno run https://user:pass@x.com/main.ts", "x.com/main.ts"),
+            ("deno run https://user:pass@x.com", "x.com"),
+            ("deno run https://TOKEN@x.com/main.ts", "x.com/main.ts"),
+            ("bun run https://TOKEN@x.com/build.ts", "build.ts"),
+            ("deno run https://TOKEN@x.com", "x.com"),
+            ("npm install react@18", "npm install react@18"),
         ];
         for (line, expected) in cases {
             let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
