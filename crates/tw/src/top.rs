@@ -3,10 +3,11 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::text::Line;
+use ratatui::style::{Color, Modifier, Style as SpanStyle};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use tw_core::{Job, Liveness, Tracker};
+use tw_core::{Job, JobSteps, Liveness, StepTracker, Style, StyledLine, Tracker};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -44,14 +45,19 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut jobs: Vec<Job> = Vec::new();
     let mut liveness: Vec<Liveness> = Vec::new();
     let mut tracker = Tracker::default();
+    let mut steps: Vec<JobSteps> = Vec::new();
+    let mut step_tracker = StepTracker::default();
     let started = Instant::now();
     let mut error: Option<String> = None;
     let mut next_tick = Instant::now();
     loop {
         if Instant::now() >= next_tick {
             match crate::current_jobs() {
-                Ok((j, now_secs)) => {
+                Ok((j, snapshot)) => {
+                    let now_secs = snapshot.now_secs;
                     liveness = tracker.tick(started.elapsed(), now_secs, &j, tw_platform::usage);
+                    let running = tw_core::build_steps(&snapshot, &j);
+                    steps = step_tracker.tick(now_secs, &j, running);
                     jobs = j;
                     error = None;
                 }
@@ -59,7 +65,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             }
             next_tick = Instant::now() + TICK;
         }
-        terminal.draw(|frame| draw(frame, &jobs, &liveness, error.as_deref()))?;
+        terminal.draw(|frame| draw(frame, &jobs, &liveness, &steps, error.as_deref()))?;
         let wait = next_tick.saturating_duration_since(Instant::now());
         if event::poll(wait)? {
             if let Event::Key(key) = event::read()? {
@@ -71,13 +77,41 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     }
 }
 
-/// Draws the header and job rows, cut to the window.
-fn draw(frame: &mut Frame, jobs: &[Job], liveness: &[Liveness], error: Option<&str>) {
-    let area = frame.area();
-    let lines: Vec<Line> = tw_core::top_lines(jobs, liveness, error, area.width as usize)
+/// Turns one styled line into terminal spans.
+fn to_line(line: StyledLine) -> Line<'static> {
+    let spans: Vec<Span> = line
         .into_iter()
-        .take(area.height as usize)
-        .map(Line::from)
+        .map(|segment| {
+            let style = match segment.style {
+                Style::Plain => SpanStyle::new(),
+                Style::Bold => SpanStyle::new().add_modifier(Modifier::BOLD),
+                Style::Dim => SpanStyle::new().add_modifier(Modifier::DIM),
+                Style::Title => SpanStyle::new()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+                Style::Reverse => {
+                    SpanStyle::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                }
+            };
+            Span::styled(segment.text, style)
+        })
+        .collect();
+    Line::from(spans)
+}
+
+/// Draws the header, job rows and their steps, fitted to the window.
+fn draw(
+    frame: &mut Frame,
+    jobs: &[Job],
+    liveness: &[Liveness],
+    steps: &[JobSteps],
+    error: Option<&str>,
+) {
+    let area = frame.area();
+    let (width, height) = (area.width as usize, area.height as usize);
+    let lines: Vec<Line> = tw_core::top_lines(jobs, liveness, steps, error, width, height)
+        .into_iter()
+        .map(to_line)
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -102,7 +136,7 @@ mod tests {
 
     fn screen(width: u16, height: u16, jobs: &[Job]) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| draw(f, jobs, &[], None)).unwrap();
+        terminal.draw(|f| draw(f, jobs, &[], &[], None)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| {
@@ -129,6 +163,29 @@ mod tests {
         assert_eq!(screen(40, 2, &[])[1], "No jobs running in your terminals.");
         let jobs = [job("a", 6), job("b", 7), job("c", 8)];
         assert_eq!(screen(40, 2, &jobs).len(), 2);
+    }
+
+    #[test]
+    fn styles_become_terminal_modifiers() {
+        let line = to_line(vec![
+            tw_core::Segment {
+                text: "a".into(),
+                style: Style::Reverse,
+            },
+            tw_core::Segment {
+                text: "b".into(),
+                style: Style::Dim,
+            },
+            tw_core::Segment {
+                text: "c".into(),
+                style: Style::Title,
+            },
+        ]);
+        let reverse = line.spans[0].style.add_modifier;
+        assert_eq!(reverse, Modifier::REVERSED | Modifier::BOLD);
+        assert_eq!(line.spans[1].style.add_modifier, Modifier::DIM);
+        assert_eq!(line.spans[2].style.fg, Some(Color::Cyan));
+        assert_eq!(line.spans[2].style.add_modifier, Modifier::BOLD);
     }
 
     #[test]

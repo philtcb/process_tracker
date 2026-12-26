@@ -75,7 +75,36 @@ button:focus-visible,.gnode:focus-visible{outline:2px solid var(--goal);outline-
 .gnode.done{border-color:var(--ok);background:color-mix(in srgb,var(--ok) var(--mix),var(--card))}
 .gnode.parked{border:2px dashed var(--park);color:var(--mute);background:var(--card)}
 .gnode.here{box-shadow:0 0 0 4px var(--goal)}
+.gnode.check{border-style:solid;background:var(--tint);text-align:left;font-weight:500}
+.gnode.check b{display:block;font-size:11px;color:var(--goal)}
+.gnode.check.met{border-color:var(--ok)}
 details{margin-top:24px}
+.root{position:relative}
+.arrows li.serves{outline:2px dashed var(--goal);outline-offset:2px;border-radius:4px;font-weight:600}
+.servesline{position:absolute;left:6px;border-left:2px dashed var(--goal)}
+.brief{padding-left:12px}
+/* session map: top-down, one card per main feature */
+.m-root{display:flex;justify-content:center;position:relative}
+.m-root .gnode{width:auto;min-width:240px;max-width:420px}
+.m-root::after{content:"";position:absolute;left:50%;bottom:-24px;height:24px;border-left:2px solid var(--line)}
+.m-row{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;align-items:flex-start;margin-top:24px;padding-top:20px;border-top:2px solid var(--line)}
+.m-mod{flex:0 1 230px;position:relative;margin:0;border:2px solid var(--goal);border-radius:8px;background:color-mix(in srgb,var(--goal) var(--mix),var(--card))}
+.m-mod::before{content:"";position:absolute;left:50%;top:-22px;height:20px;border-left:2px solid var(--line)}
+.m-mod.done{flex-basis:160px;border-color:var(--ok);background:color-mix(in srgb,var(--ok) var(--mix),var(--card))}
+.m-mod.parked{border-style:dashed;border-color:var(--park);background:var(--card);color:var(--mute)}
+.m-mod.blocker{border-color:var(--warn)}
+.m-mod.here{box-shadow:0 0 0 4px var(--goal)}
+.m-mod summary{cursor:pointer;padding:8px 10px;font-weight:600;list-style:none}
+.m-mod summary::-webkit-details-marker{display:none}
+.m-mod summary::after{content:" \25BE";color:var(--mute);font-weight:400}
+.m-mod:not([open]) summary::after{content:" \25B8"}
+.m-mod summary span{display:block;font-weight:400;font-size:11px;color:var(--mute)}
+.m-mod .what{margin:0 10px 8px;font-size:12px;color:var(--mute)}
+.m-mod ul{list-style:none;margin:0;padding:0 10px 10px}
+.m-mod li{border-left:2px solid var(--line);padding:3px 0 3px 10px;margin-left:4px;font-size:13px}
+.m-mod li.done{color:var(--mute)}
+.m-mod li.parked{font-style:italic;color:var(--mute)}
+.m-mod li.here{font-weight:700;border-left:4px solid var(--goal);color:var(--ink)}
 .tabs{display:flex;gap:4px;margin:16px 0;border-bottom:1px solid var(--line)}
 .tabs button{border:0;background:none;border-radius:0;border-bottom:3px solid transparent;margin-bottom:-1px;padding:8px 12px;font-weight:600;color:var(--mute)}
 .tabs button[aria-selected="true"]{border-bottom-color:var(--goal);color:var(--ink)}
@@ -103,12 +132,7 @@ details{margin-top:24px}
 <main>
   <header>
     <h1>Session compass</h1>
-    <div class="nav">
-      <button id="prev" aria-label="Previous response">&#8592;</button>
-      <span id="pos" class="mute">Loading…</span>
-      <button id="next" aria-label="Next response">&#8594;</button>
-      <button id="latest">Latest</button>
-    </div>
+    <span id="pos" class="mute">Loading…</span>
   </header>
   <div id="warnings"></div>
   <div class="tabs" role="tablist">
@@ -119,7 +143,7 @@ details{margin-top:24px}
     <div id="tree"></div>
   </section>
   <section id="view-session-map" role="tabpanel" aria-labelledby="tab-session-map" hidden>
-    <p class="mute">Teal is on goal, amber is a blocker, green is done, dashed is parked. The ringed box is the topic of the response you are viewing. Select a box to open its latest response in the Response Tree.</p>
+    <p class="mute">One card per main feature. Teal is on goal, amber is a blocker, green is done (folded; select it to open), dashed is parked. The card with the thick edge holds the latest response's topic.</p>
     <div id="mapwrap"><div id="map"></div></div>
     <details><summary>Changes to the main goal</summary><div id="changes"></div></details>
   </section>
@@ -140,14 +164,8 @@ function show(v) {
   if (data) draw();
 }
 
-function nodesUpTo(i) {
-  const map = new Map();
-  data.turns.slice(0, i + 1).forEach(t => {
-    const touched = new Set(list(t.nodes).map(n => n.id).concat(t.topic || []));
-    list(t.nodes).forEach(n => map.set(n.id, { turns: [], ...map.get(n.id), ...n }));
-    touched.forEach(id => map.get(id)?.turns.push(t.n));
-  });
-  return map;
+function mapNodes() {
+  return new Map(list(data.nodes).map(n => [n.id, { ...n }]));
 }
 
 function leafNode(item) {
@@ -167,9 +185,11 @@ function drawTree(t, nodes) {
   if (list(f.doneWhen).length) {
     root.append(el('span', 'small', 'Done when' + (f.confirmed ? '' : ' (proposed, not yet confirmed by you)')));
     const ul = el('ul', 'arrows'), hues = ['c-done','c-found','c-x0','c-decide','c-x2'];
-    list(f.doneWhen).forEach((d, i) => ul.append(el('li', hues[i % hues.length], d))); root.append(ul);
+    const served = servedChecks(t.topic, nodes);
+    list(f.doneWhen).forEach((d, i) => ul.append(el('li', hues[i % hues.length] + (served.includes(i + 1) ? ' serves' : ''), d))); root.append(ul);
   }
-  root.append(el('span', 'small', 'This response in brief'), el('p', null, t.tldr || ''));
+  const brief = el('p', 'brief', t.tldr || '');
+  root.append(el('span', 'small', 'This response in brief'), brief);
   const parked = list(t.nodes).filter(n => n.status === 'parked').map(n => ({ text: (nodes.get(n.id) || n).label, evidence: null, choice: n.decided }));
   const sections = [
     ['done', '\u2705', 'What was done', t.done], ['found', '\u{1F50D}', 'What was discovered', t.found],
@@ -184,69 +204,62 @@ function drawTree(t, nodes) {
   });
   tree.append(root); if (kids.children.length) tree.append(kids);
   $('tree').replaceChildren(tree);
+  const s = root.querySelector('.serves');
+  if (s) {
+    const r = root.getBoundingClientRect(), a = s.getBoundingClientRect(), b = brief.getBoundingClientRect();
+    const line = el('div', 'servesline');
+    line.style.top = (a.bottom - r.top + 3) + 'px'; line.style.height = Math.max(0, b.top - a.bottom) + 'px';
+    root.append(line);
+  }
 }
 
-// Same test as the CSS: landscape and wide draws left to right, otherwise an indented top-to-bottom outline.
-const stacked = () => matchMedia('(orientation:portrait),(max-width:759px)').matches;
+// The done-when checks a topic serves: its own, else its nearest ancestor's.
+function servedChecks(id, nodes) {
+  const seen = new Set();
+  for (let n = nodes.get(id); n && !seen.has(n.id); n = nodes.get(n.from)) { seen.add(n.id); if (list(n.check).length) return list(n.check); }
+  return [];
+}
 
+// Top-down map: the root, then one card per main feature; finished cards start folded.
 function drawMap(t, nodes) {
   const host = $('map');
-  host.replaceChildren(); host.style.width = '';
-  const children = new Map(), roots = [], avail = $('mapwrap').clientWidth, tall = stacked();
-  nodes.forEach(n => {
-    let p = n.from, seen = new Set([n.id]);           // guard against loops
-    while (p && nodes.has(p) && !seen.has(p)) { seen.add(p); p = nodes.get(p).from; }
-    if (n.from && nodes.has(n.from) && !(p && seen.has(p))) children.set(n.from, [...(children.get(n.from) || []), n.id]);
-    else roots.push(n.id);
+  host.replaceChildren(); host.style.width = ''; host.style.height = '';
+  const kids = new Map(), roots = [];
+  nodes.forEach(n => { if (n.from && nodes.has(n.from)) kids.set(n.from, [...(kids.get(n.from) || []), n.id]); else roots.push(n.id); });
+  const kidsOf = id => kids.get(id) || [];
+  const below = (id, seen = new Set()) => seen.has(id) ? [] : (seen.add(id), kidsOf(id).flatMap(k => [k, ...below(k, seen)]));
+  const status = n => ['blocker', 'done', 'parked'].includes(n.status) ? n.status : '';
+  const words = n => [n.happened, n.decided && '\u279C ' + n.decided].filter(Boolean).join(' ');
+  roots.forEach(r => {
+    const rn = nodes.get(r), top = el('div', 'm-root');
+    const rb = el('div', 'gnode ' + status(rn) + (r === t.topic ? ' here' : ''), rn.label || r);
+    rb.append(el('span', null, words(rn) || rn.status || 'on goal'));
+    top.append(rb);
+    const row = el('div', 'm-row');
+    kidsOf(r).forEach(m => {
+      const n = nodes.get(m), inside = below(m), here = m === t.topic || inside.includes(t.topic);
+      const card = el('details', 'm-mod ' + status(n) + (here ? ' here' : ''));
+      card.open = here || !['done', 'parked'].includes(n.status);
+      const sum = el('summary', null, n.label || m);
+      const checks = list(n.check).length ? ' \u00B7 done-when ' + list(n.check).join(', ') : '';
+      sum.append(el('span', null, (n.status || 'on goal') + checks));
+      card.append(sum);
+      if (words(n)) card.append(el('p', 'what', words(n)));
+      if (inside.length) {
+        const ul = el('ul');
+        inside.forEach(id => {
+          const k = nodes.get(id), li = el('li', status(k) + (id === t.topic ? ' here' : ''), k.label || id);
+          if (k.decided) li.append(el('span', 'small', '\u279C ' + k.decided));
+          ul.append(li);
+        });
+        card.append(ul);
+      }
+      card.onclick = e => { if (e.target.closest('li.here')) show('response-tree'); };
+      row.append(card);
+    });
+    host.append(top);
+    if (row.children.length) host.append(row);
   });
-  const kidsOf = id => children.get(id) || [];
-  const box = new Map(), W = 210, GX = 44, GY = 16, INDENT = 26;
-  const make = (id, depth) => {
-    const n = nodes.get(id), block = el('div', 'block');
-    const words = [n.happened, n.decided && '\u279C ' + n.decided].filter(Boolean).join(' ');
-    if (words) block.append(el('div', 'edge', words));
-    const status = ['blocker','done','parked'].includes(n.status) ? n.status : '';
-    const b = el('button', 'gnode ' + status + (id === t.topic ? ' here' : ''), n.label || id);
-    b.append(el('span', null, (n.status || 'on goal') + (n.turns.length ? ' \u00B7 response ' + n.turns.join(', ') : '')));
-    b.onclick = () => { const last = n.turns.at(-1); if (last != null) { sel = data.turns.findIndex(x => x.n === last); show('response-tree'); } };
-    block.append(b);
-    const x = tall ? Math.min(depth, 6) * INDENT + 4 : depth * (W + GX) + 4;
-    const w = tall ? Math.min(420, avail - x - 6) : W;
-    block.style.left = x + 'px'; block.style.width = w + 'px'; host.append(block);
-    box.set(id, { el: block, btn: b, x, w, h: block.offsetHeight });
-    kidsOf(id).forEach(k => make(k, depth + 1));
-  };
-  roots.forEach(r => make(r, 0));
-  let height = 4;
-  const setY = (p, y) => { p.y = y; p.el.style.top = y + 'px'; };
-  if (tall) {
-    const place = id => { const p = box.get(id); setY(p, height); height += p.h + GY; kidsOf(id).forEach(place); };
-    roots.forEach(place);
-  } else {
-    const sum = ids => ids.reduce((a, k) => a + size(k) + GY, -GY);
-    const size = id => Math.max(box.get(id).h, kidsOf(id).length ? sum(kidsOf(id)) : 0);
-    const place = (id, top) => {
-      const p = box.get(id), kids = kidsOf(id), total = size(id);
-      setY(p, top + (total - p.h) / 2);
-      let y = top + (total - (kids.length ? sum(kids) : 0)) / 2;
-      kids.forEach(k => { place(k, y); y += size(k) + GY; });
-    };
-    roots.forEach(r => { place(r, height); height += size(r) + GY; });
-  }
-  const width = Math.max(...[...box.values()].map(p => p.x + p.w)) + 6;
-  host.style.width = width + 'px'; host.style.height = height + 'px';
-  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('width', width); svg.setAttribute('height', height);
-  const mid = p => p.y + p.btn.offsetTop + p.btn.offsetHeight / 2;
-  children.forEach((kids, id) => kids.forEach(k => {
-    const a = box.get(id), b = box.get(k), path = document.createElementNS(NS, 'path');
-    let d;
-    if (tall) d = `M${a.x + 12} ${a.y + a.h}V${mid(b)}H${b.x - 1}`;
-    else { const x1 = a.x + a.w, x2 = b.x - 1, m = (x1 + x2) / 2; d = `M${x1} ${mid(a)}C${m} ${mid(a)} ${m} ${mid(b)} ${x2} ${mid(b)}`; }
-    path.setAttribute('d', d); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '2');
-    svg.append(path);
-  }));
-  host.prepend(svg);
 }
 
 function check(t, nodes) {
@@ -266,22 +279,16 @@ function check(t, nodes) {
 function draw() {
   const warn = $('warnings'); warn.replaceChildren();
   if (loadError) warn.append(el('p', null, loadError));
-  const turns = data?.turns || [];
-  if (!turns.length) { $('pos').textContent = 'No responses yet'; $('tree').replaceChildren(); $('map').replaceChildren(); return; }
-  const i = sel == null ? turns.length - 1 : Math.min(sel, turns.length - 1), t = turns[i], nodes = nodesUpTo(i);
-  $('pos').textContent = `Response ${i + 1} of ${turns.length}`;
-  $('prev').disabled = i === 0; $('next').disabled = $('latest').disabled = i === turns.length - 1;
+  const t = data?.latest;
+  if (!t) { $('pos').textContent = 'No response yet'; $('tree').replaceChildren(); $('map').replaceChildren(); return; }
+  const nodes = mapNodes();
+  $('pos').textContent = 'Latest response' + (t.at ? ' \u00B7 ' + t.at : '');
   check(t, nodes).forEach(m => warn.append(el('p', null, m)));
   drawTree(t, nodes);
   if (view === 'session-map') drawMap(t, nodes);   // boxes can only be measured while visible
   const ch = list(data.focus?.changes);
   $('changes').replaceChildren(...(ch.length ? ch.map(c => el('p', null, `Response ${c.turn}: was "${c.was}". You said: "${c.userSaid || ''}"`)) : [el('p', 'mute', 'The main goal has not changed.')]));
 }
-
-const step = d => { const n = data.turns.length - 1, i = (sel == null ? n : sel) + d; sel = i >= n ? null : Math.max(0, i); draw(); };
-$('prev').onclick = () => step(-1);
-$('next').onclick = () => step(1);
-$('latest').onclick = () => { sel = null; draw(); };
 
 VIEWS.forEach(n => $('tab-' + n).onclick = () => show(n));
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (VIEWS.includes(h)) show(h); });
@@ -301,7 +308,7 @@ function fileMode() {
       if (key !== last) {
         last = key;
         loadError = next ? '' : 'Could not read session-data.js. Check that it sits next to this page and has no syntax error.';
-        if (next) data = { ...next, turns: list(next.turns).filter(Boolean) };
+        if (next) data = { focus: next.focus, latest: next.latest, nodes: list(next.nodes) };
         draw();
       }
       setTimeout(load, 2000);
@@ -318,10 +325,11 @@ async function start() {
   if (!window.claude?.use) return fileMode();
   const db = await window.claude.use('db');
   if (!db) { loadError = 'The live record is not available in this view. Sign in to Claude and open the page again.'; return draw(); }
-  data = { focus: null, turns: [] };
+  data = { focus: null, latest: null, nodes: [] };
   const fail = () => { loadError = 'Could not read the live record. Reload the page to try again.'; draw(); };
   db.doc('session/focus').onSnapshot(s => { data.focus = s.exists ? s.data() : null; draw(); }, fail);
-  db.collection('turns').onSnapshot(q => { data.turns = q.docs.map(d => d.data()).sort((a, b) => a.n - b.n); draw(); }, fail);
+  db.doc('session/latest').onSnapshot(s => { data.latest = s.exists ? s.data() : null; draw(); }, fail);
+  db.doc('session/map').onSnapshot(s => { data.nodes = s.exists ? list(s.data().nodes) : []; draw(); }, fail);
 }
 start();
 </script>

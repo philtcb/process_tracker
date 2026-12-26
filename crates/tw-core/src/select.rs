@@ -58,13 +58,13 @@ struct Group<'a> {
     command: Command,
 }
 
-struct Tree<'a> {
-    by_pid: HashMap<i32, &'a ProcRecord>,
+pub(crate) struct Tree<'a> {
+    pub(crate) by_pid: HashMap<i32, &'a ProcRecord>,
     children: HashMap<i32, Vec<i32>>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(procs: &'a [ProcRecord]) -> Self {
+    pub(crate) fn new(procs: &'a [ProcRecord]) -> Self {
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         for p in procs {
             children.entry(p.ppid).or_default().push(p.pid);
@@ -94,7 +94,7 @@ impl<'a> Tree<'a> {
     }
 
     /// Every process above `pid`, nearest first.
-    fn ancestors(&self, pid: i32) -> Vec<&'a ProcRecord> {
+    pub(crate) fn ancestors(&self, pid: i32) -> Vec<&'a ProcRecord> {
         let mut seen = HashSet::from([pid]);
         let mut out = Vec::new();
         let mut cur = self.by_pid.get(&pid).map(|p| p.ppid);

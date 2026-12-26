@@ -44,7 +44,8 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
         let arg = args[i].as_str();
         i += 1;
         if arg.starts_with('-') {
-            if !arg.contains('=') {
+            let takes_next = args.get(i).is_some_and(|next| !next.starts_with('-'));
+            if !arg.contains('=') && takes_next {
                 i += 1;
             }
             continue;
@@ -143,6 +144,18 @@ mod tests {
         );
         assert_eq!(title(&plain("sudo node", &[]), p), "sudo node · web-app");
         assert_eq!(title(&plain("make", &[]), None), "make");
+    }
+
+    #[test]
+    fn a_flag_never_takes_another_flag_as_its_value() {
+        let cases = [
+            ("curl -s -u admin:hunter2 https://api.x.com/v1", "curl v1"),
+            ("curl -fsSL -u user:token https://x.com/a.zip", "curl a.zip"),
+        ];
+        for (line, expected) in cases {
+            let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
+            assert_eq!(title(&unwrap(&argv), None), expected, "{line}");
+        }
     }
 
     #[test]

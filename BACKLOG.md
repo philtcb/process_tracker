@@ -45,3 +45,30 @@ A job stopped with Ctrl-Z becomes a background group; if its shell started less 
 
 ### B? · `tw top` stays cheap on a Mac where a terminal can't be named
 A terminal whose name `devname` can't find is looked up again for every process on it at every refresh, so `tw top`'s CPU climbs back toward the old 1.6% on such a Mac (`crates/tw-platform/src/macos.rs:268`). Remember a failed lookup for one snapshot, or for a few seconds.
+
+### B? · Child steps follow the 5-second rule again
+For the first child-steps build, steps show from the first refresh that sees them, so the owner can check that child processes are found. Afterwards, steps should follow the design's 5-second rule like jobs do (`docs/DESIGN.md` §5, §5.3), so short helpers don't flood `tw top`.
+
+### B? · Homebrew's curl step gets a real title
+With Homebrew-style arguments (`curl --disable --cookie /dev/null …`), the title rule gives `curl null`, because `/dev/null` is taken as the subject. Titles should skip `/dev/` paths (`crates/tw-core/src/title.rs`).
+
+### B? · A step that detaches from its job doesn't show as DONE while still running
+A child that leaves the job's process group and is re-parented (e.g. a compiler cache or build daemon started with `setsid`) is marked `✓ DONE` in `tw top` while it is still running, because finished steps are judged only from the job's members (`crates/tw-core/src/steps.rs`, finished-step tracking).
+
+### B? · Tree lines stay closed when tw top cuts steps on a short screen
+When the window is too short and steps are cut inside a nested group, a `├─` or `│` is left with no sibling above a root-level `… N more steps` line (`crates/tw-core/src/view.rs`, row fitting).
+
+### B? · Interpreter flags that take a value don't become the script name
+`node --max-old-space-size 4096 build.js` is titled `4096 build.js`, because that flag isn't in node's value-flag list (`crates/tw-core/src/unwrap.rs`, runner flags). The same applies to other interpreters' unlisted value flags.
+
+### B? · env's long options don't leak into titles
+`env --unset FOO make` is titled `FOO make`, because env's long options (`--unset`, `--chdir`) aren't known to take a value (`crates/tw-core/src/unwrap.rs`, env wrapper).
+
+### B? · A password inside a URL never shows in a title
+`curl https://user:pass@x.com/file` is titled `curl user:pass@x.com`: the URL rule keeps the user and password part (`crates/tw-core/src/title.rs`). Titles should drop anything before `@` in a URL.
+
+### B? · Bunched interpreter flags don't hide the script name
+`python3 -uW ignore job.py` is titled `ignore`, and `bash -euo pipefail build.sh` is titled `pipefail`, because bunched interpreter flags aren't matched against their value letter (`crates/tw-core/src/unwrap.rs`, runner flags). Wrapper flags already handle this (`bunch_takes_next`).
+
+### B? · tw top stays under 1% CPU on slower Macs
+On some GitHub Mac runners the optimised CPU test measured 9.3 ms per refresh against the 10 ms limit, with 7.6 ms spent reading every process's command line (477 processes); another runner measured 3.3 ms, the owner's Mac 6.44 ms. Read command lines and folders only for processes on a terminal, their descendants and their parents (designed earlier as `needs_details` / `snapshot_for_jobs`; `crates/tw-platform/src/macos.rs`), proving `tw ls` picks the same jobs either way.

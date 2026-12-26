@@ -37,6 +37,11 @@ pub fn is_interactive_shell(argv: &[String]) -> bool {
 
 /// Peels wrappers and interpreters off argv to find the real command.
 pub fn unwrap(argv: &[String]) -> Command {
+    classify(strip_wrappers(argv))
+}
+
+/// Drops the leading wrappers and their flags, keeping at least the last program.
+pub(crate) fn strip_wrappers(argv: &[String]) -> &[String] {
     let mut args = argv;
     while let Some(first) = args.first() {
         match skip_wrapper(&program_name(first), &args[1..]) {
@@ -44,18 +49,39 @@ pub fn unwrap(argv: &[String]) -> Command {
             _ => break,
         }
     }
-    classify(args)
+    args
 }
+
+/// The sudo flags whose value is the next argument.
+const SUDO_VALUE_FLAGS: &[&str] = &[
+    "-u",
+    "-g",
+    "-C",
+    "-h",
+    "-p",
+    "-r",
+    "-t",
+    "-U",
+    "-D",
+    "-R",
+    "-T",
+    "--user",
+    "--group",
+    "--host",
+    "--prompt",
+    "--close-from",
+    "--chdir",
+    "--role",
+    "--type",
+    "--command-timeout",
+    "--other-user",
+    "--chroot",
+];
 
 /// Returns what follows a wrapper and its own flags, or None if `name` is no wrapper.
 fn skip_wrapper<'a>(name: &str, rest: &'a [String]) -> Option<&'a [String]> {
     match name {
-        "sudo" => Some(skip_assignments(skip_flags(
-            rest,
-            &[
-                "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T",
-            ],
-        ))),
+        "sudo" => Some(skip_assignments(skip_flags(rest, SUDO_VALUE_FLAGS))),
         "env" => {
             let mut cur = rest;
             loop {
@@ -109,12 +135,25 @@ fn skip_flags<'a>(args: &'a [String], value_flags: &[&str]) -> &'a [String] {
             break;
         }
         if a.starts_with('-') && a.len() > 1 {
-            i += if value_flags.contains(&a) { 2 } else { 1 };
+            let takes_next = value_flags.contains(&a) || bunch_takes_next(a, value_flags);
+            i += if takes_next { 2 } else { 1 };
         } else {
             break;
         }
     }
     &args[i.min(args.len())..]
+}
+
+/// True for bunched flags such as `-Eu` whose value is the next argument, not `-uroot`.
+fn bunch_takes_next(arg: &str, value_flags: &[&str]) -> bool {
+    let Some(letters) = arg.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+        return false;
+    };
+    let first_value = letters.char_indices().find(|(_, c)| {
+        let short = format!("-{c}");
+        value_flags.contains(&short.as_str())
+    });
+    first_value.is_some_and(|(i, c)| i > 0 && i + c.len_utf8() == letters.len())
 }
 
 /// Skips leading `NAME=value` words.
@@ -376,6 +415,28 @@ mod tests {
         assert_eq!(unwrap(&argv("poetry run pytest -x")), plain("pytest", "-x"));
         assert_eq!(unwrap(&argv("npx -y tsc --watch")), plain("tsc", "--watch"));
         assert_eq!(unwrap(&argv("sudo")), plain("sudo", ""));
+    }
+
+    #[test]
+    fn sudo_long_flags_take_their_values() {
+        assert_eq!(unwrap(&argv("sudo --user bob ls")), plain("ls", ""));
+        assert_eq!(unwrap(&argv("sudo --user=bob ls")), plain("ls", ""));
+        for flag in SUDO_VALUE_FLAGS.iter().filter(|f| f.starts_with("--")) {
+            let line = format!("sudo {flag} x ls");
+            assert_eq!(unwrap(&argv(&line)), plain("ls", ""), "{line}");
+        }
+    }
+
+    #[test]
+    fn bunched_wrapper_flags_take_their_value() {
+        assert_eq!(unwrap(&argv("sudo -Eu bob make")), plain("make", ""));
+        assert_eq!(
+            unwrap(&argv("sudo -Hu bob pip install x")),
+            plain("pip", "install x")
+        );
+        assert_eq!(unwrap(&argv("sudo -uroot make")), plain("make", ""));
+        assert_eq!(unwrap(&argv("sudo -EH make")), plain("make", ""));
+        assert_eq!(unwrap(&argv("env -iu HOME make")), plain("make", ""));
     }
 
     #[test]

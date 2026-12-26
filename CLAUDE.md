@@ -6,6 +6,7 @@ process_tracker (`tw`) is a lightweight developer utility that watches long-runn
 
 ## Working rules
 
+- **Session compass.** Every session follows `compass/RULES.md`: set up its own Session compass (a live page with artifact tools, else `compass/session-data.js`), propose the main focus and "done when" checks, and wait for the owner's OK before other work. Prompts for pasting into other projects: `compass/PROMPT.md`.
 - **Premise gate.** Before implementing, state the problem in one sentence and answer "does the framework/library/OS already do this?" with a cited doc section or source location. No citation, no implementation.
 - **Two strikes.** A strike is one fix that was tested — on a Mac, with `cargo test`, or with `cargo check` — and did not work; untested attempts don't count. Counted per issue; a verified fix resets it. The highest-value rule here. After two strikes: stop, re-examine the diagnosis with `/verify` (diagnosis), and ask the owner. Unless they allow a third attempt, append the issue to `BACKLOG.md` yourself — a `**Symptom:**` entry plus a `**Tried:**` line — and move on.
 - **Evidence marking.** Mark every claim in `DECISIONS.md` `[verified: source]` or `[assumed]`. Never silently promote an assumption to fact.
