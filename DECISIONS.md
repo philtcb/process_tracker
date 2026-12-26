@@ -56,3 +56,22 @@ Elements 1, 2, 3, 8, 9, 10 and 13 are used; 12 (progress bar) and 14 (ANSI colou
 steps. Step command names are bold in the terminal's cyan.
 [verified: `crates/tw/src/top.rs:89` for the cyan bold names; the element list is the owner's
 choice and the article is not in the repository]
+
+### Order of remaining work: finish what `tw` does, then visuals, then functional features; supersedes the "progress bar and ANSI colours first" order (owner, 2026-12-26)
+Approved by the owner in chat. It replaces the earlier `STATE.md` next step (UI elements 12 and 14,
+then B11).
+1. Finish what `tw` already does. Done when: steps follow the 5-second rule again (B11) and a real
+   build on the owner's Mac shows its steps with cyan names; titles are right for B8, B9, B15, B18,
+   B16 and B17; `tw top` fails cleanly when piped (B2) and stays under 1% CPU on slower Macs (B10,
+   B19); B5, B6, B7 and B13 are fixed or knowingly left. B1 (`sudo` real names) is functional
+   feature work, as it needs a root helper or the shell hook.
+2. Then visuals, all in: progress bar (element 12), ANSI colours (element 14, by state and per
+   project), activity sparkline (`docs/DESIGN.md` §7.5), phase (§7.3, moved into visuals by the
+   owner), phase details panel (§8.2), `tw top` polish (B3, B4, B14).
+3. Then the remaining functional features: history (§9), real progress (§7.1–7.2), task vs service
+   (§5.4), one-liner grouping (§4.2), `tw run` / `tw agent` / shell hook (§4.3, §4.4, §4.6; includes
+   B1), background service and `tw ls --json` (§3.2), menu-bar widget with notifications (§3.2,
+   §8.3), kill a task and rename a task (§8.3, §6.2; rename needs history), and daemon adapters
+   (§10) last.
+[verified: the sections at `docs/DESIGN.md:403`, `:437`, `:467`, `:498`, `:533`; steps have no age
+check yet at `crates/tw-core/src/steps.rs:142`; the order is the owner's]
