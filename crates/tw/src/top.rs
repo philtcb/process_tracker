@@ -68,7 +68,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
                     let now_secs = snapshot.now_secs;
                     liveness = tracker.tick(started.elapsed(), now_secs, &j, tw_platform::usage);
                     let running = tw_core::build_steps(&snapshot, &j);
-                    steps = step_tracker.tick(now_secs, &j, running);
+                    steps = step_tracker.tick(&snapshot, &j, running);
                     jobs = j;
                     error = None;
                 }

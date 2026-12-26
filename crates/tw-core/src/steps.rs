@@ -226,7 +226,18 @@ pub struct StepTracker {
 
 impl StepTracker {
     /// Takes each job's running steps and adds its finished ones, forgetting jobs no longer listed.
-    pub fn tick(&mut self, now_secs: i64, jobs: &[Job], steps: Vec<Vec<Step>>) -> Vec<JobSteps> {
+    pub fn tick(
+        &mut self,
+        snapshot: &Snapshot,
+        jobs: &[Job],
+        steps: Vec<Vec<Step>>,
+    ) -> Vec<JobSteps> {
+        let now_secs = snapshot.now_secs;
+        let alive: HashSet<ProcId> = snapshot
+            .procs
+            .iter()
+            .map(|p| (p.pid, p.start_secs))
+            .collect();
         let mut previous = std::mem::take(&mut self.jobs);
         jobs.iter()
             .zip(steps)
@@ -249,14 +260,12 @@ impl StepTracker {
 
                 let listed: HashSet<ProcId> =
                     running.iter().map(|s| (s.pid, s.start_secs)).collect();
-                let alive: HashSet<ProcId> =
-                    job.members.iter().map(|m| (m.pid, m.start_secs)).collect();
                 for (id, (step, last_seen)) in std::mem::take(&mut memory.seen) {
                     if listed.contains(&id) {
                         continue;
                     }
                     if alive.contains(&id) {
-                        // Still running but not shown, so it has not finished yet.
+                        // Still running, in the job or not, so it has not finished yet.
                         memory.seen.insert(id, (step, now_secs));
                     } else {
                         memory.finish(step, last_seen, now_secs);
@@ -308,17 +317,21 @@ mod tests {
         }
     }
 
-    fn scan(now_secs: i64, job: &str, below: &[ProcRecord]) -> (Vec<Job>, Vec<Vec<Step>>) {
+    fn scan(
+        now_secs: i64,
+        job: &str,
+        below: &[ProcRecord],
+    ) -> (Snapshot, Vec<Job>, Vec<Vec<Step>>) {
         let mut procs = vec![proc(10, 1, 0, "-zsh", "zsh"), proc(20, 10, 900, job, "job")];
         procs.extend_from_slice(below);
         let snapshot = Snapshot { procs, now_secs };
         let jobs = select_jobs(&snapshot, 501, &|_| false);
         let steps = build_steps(&snapshot, &jobs);
-        (jobs, steps)
+        (snapshot, jobs, steps)
     }
 
     fn steps(job: &str, below: &[ProcRecord]) -> Vec<Step> {
-        scan(1000, job, below).1.remove(0)
+        scan(1000, job, below).2.remove(0)
     }
 
     /// Each step as `(pid, parent, title)`.
@@ -428,8 +441,8 @@ mod tests {
 
     /// Scans at `now_secs` and feeds the result to the tracker.
     fn tick(t: &mut StepTracker, now_secs: i64, below: &[ProcRecord]) -> JobSteps {
-        let (jobs, steps) = scan(now_secs, "make", below);
-        t.tick(now_secs, &jobs, steps).remove(0)
+        let (snapshot, jobs, steps) = scan(now_secs, "make", below);
+        t.tick(&snapshot, &jobs, steps).remove(0)
     }
 
     fn done(steps: &JobSteps) -> Vec<(&str, usize, i64)> {
@@ -494,11 +507,23 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_leaves_the_job_is_done_only_once_it_exits() {
+        let mut t = StepTracker::default();
+        let mut step = proc(21, 20, 1000, "cc a.c", "cc");
+        tick(&mut t, 1005, std::slice::from_ref(&step));
+        (step.ppid, step.pgid, step.tty) = (1, 21, None);
+        let detached = tick(&mut t, 1008, std::slice::from_ref(&step));
+        assert!(detached.finished.is_empty() && detached.running.is_empty());
+        tick(&mut t, 1020, &[step]);
+        assert_eq!(done(&tick(&mut t, 1021, &[])), [("cc a.c", 1, 20)]);
+    }
+
+    #[test]
     fn a_gone_job_is_forgotten() {
         let mut t = StepTracker::default();
         tick(&mut t, 1005, &[proc(21, 20, 1000, "cc a.c", "cc")]);
         assert_eq!(tick(&mut t, 1006, &[]).finished.len(), 1);
-        t.tick(1007, &[], Vec::new());
+        t.tick(&Snapshot::default(), &[], Vec::new());
         assert!(tick(&mut t, 1008, &[]).finished.is_empty());
     }
 }

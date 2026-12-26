@@ -37,6 +37,7 @@ pub struct JobKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Member {
     pub pid: i32,
+    pub ppid: i32,
     pub pgid: i32,
     pub start_secs: i64,
     pub stopped: bool,
@@ -165,6 +166,7 @@ fn job_members(
     while let Some(p) = stack.pop() {
         members.push(Member {
             pid: p.pid,
+            ppid: p.ppid,
             pgid: p.pgid,
             start_secs: p.start_secs,
             stopped: p.stopped,

@@ -79,7 +79,7 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         );
         let before_steps = thread_cpu_time();
         let running = tw_core::build_steps(&snapshot, &jobs);
-        let steps = step_tracker.tick(snapshot.now_secs, &jobs, running);
+        let steps = step_tracker.tick(&snapshot, &jobs, running);
         let before_lines = thread_cpu_time();
         std::hint::black_box(tw_core::top_lines(&jobs, &liveness, &steps, None, 120, 40));
         let done = thread_cpu_time();

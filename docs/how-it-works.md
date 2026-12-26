@@ -15,7 +15,7 @@ This is the team photo: everyone on the court at one moment.
 - One system call (`sysctl`) returns every process (`tw-platform/src/macos.rs:54-96`). The list can grow while it's being read, so `tw` leaves spare room and makes up to 5 attempts (`macos.rs:72`, `:89-95`).
 - Zombies (finished processes not yet cleaned up) are skipped (`macos.rs:45-47`).
 - Each record holds the process ID, parent, user, process group, which group is in the terminal's foreground, terminal, start time, short name, and whether it's stopped (`macos.rs:129-141`).
-- The full command line and working folder are asked for one process at a time. If the system refuses, they're left empty (`macos.rs:214-259`). The command-line reply is one blob, which gets cut into separate arguments, leaving out environment variables (`tw-platform/src/procargs.rs:6-21`).
+- The full command line and working folder are asked for one process at a time, and only for processes on a terminal, their parents and everything below them (`tw-platform/src/lib.rs:109`). Other processes keep just their short name, which keeps each refresh cheap. If the system refuses, they're left empty (`macos.rs:321-365`). The command-line reply is one blob, which gets cut into separate arguments, leaving out environment variables (`tw-platform/src/procargs.rs:6-21`).
 - The Rust `libc` library lacks the layout of Apple's process record, so `tw` carries its own copy, with a compile-time size check (`tw-platform/src/kinfo.rs:123-134`).
 
 ## 2. Finding jobs
@@ -84,23 +84,22 @@ Think of a gym buddy glancing over every second: did your rep count move since t
 
 **What gets measured.** For every process in the job, `tw` reads total CPU time, including finished child processes it has collected, and total bytes written to disk (`macos.rs:144-168`). CPU time arrives in Apple's internal clock units and is converted to nanoseconds (`macos.rs:183-188`).
 
-**Working** means that since the last tick the job wrote any bytes to disk, or used CPU worth at least 1% of the elapsed time, about 10 ms per second (`tw-core/src/tracker.rs:6-7`, `:56-71`). A process that started since the last tick counts in full (`tracker.rs:60-66`).
+**Working** means that since the last tick the job wrote any bytes to disk, or used CPU worth at least 1% of the elapsed time, about 10 ms per second (`tw-core/src/tracker.rs:6-7`, `:78-107`). A process that started since the last tick counts in full (`tracker.rs:89-95`).
 
-**Quiet** means it did neither. The counter runs from the last time it worked, or from when `tw top` first saw it (`tracker.rs:106-118`).
+**Quiet** means it did neither. The counter runs from the last time it worked, or from when `tw top` first saw it (`tracker.rs:143-161`).
 
-**Paused** means at least one of the job's process groups has every process stopped, as with Ctrl-Z (`tracker.rs:46-54`). It beats the other states (`tracker.rs:110-111`).
+**Paused** means at least one of the job's process groups has every process stopped, as with Ctrl-Z (`tracker.rs:52-60`). It beats the other states (`tracker.rs:150-151`).
 
-**A dash** means nothing could be read, or this is the first look and there's nothing to compare with (`tracker.rs:112-113`, `view.rs:29`).
+**A dash** means nothing could be read, or this is the first look and there's nothing to compare with, or some processes couldn't be read and the rest did nothing (`tracker.rs:152-158`, `view.rs:29`).
 
-`tw` remembers each job by terminal and process group. If the captain's process ID now has a different start time, it's a new player in an old jersey and the history resets (`tracker.rs:87-97`). Jobs that disappear are forgotten (`tracker.rs:84`). `tw ls` shows no liveness.
+`tw` remembers each job by terminal and process group. If the captain's process ID now has a different start time, it's a new player in an old jersey and the history resets (`tracker.rs:123-133`). Jobs that disappear are forgotten (`tracker.rs:120`). `tw ls` shows no liveness.
 
 ## Known limits
 
 - **Liveness is tested on a Mac only through automated tests.** They stop a job with a stop signal, not a real Ctrl-Z from a shell, so that path is unconfirmed.
 - **Quiet does not mean stuck.** A job waiting on the network or a server can be perfectly healthy and use almost nothing.
-- **Partly unreadable jobs can mislead.** Processes that can't be read are left out of the total (`tracker.rs:101`), so a busy root-owned process beside a readable idle one can show as quiet.
-- **A finishing child can cause a false "working".** Its whole lifetime of CPU lands on the parent at once, even though some was already counted (`macos.rs:159-163`).
-- **Quiet time includes pauses.** After `fg`, an idle job's counter covers the time it was stopped (`tracker.rs:106-109`).
+- **Partly unreadable jobs may show a dash.** Processes that can't be read are left out of the total, so `tw` can't tell whether an otherwise idle job is quiet (`tracker.rs:156-158`).
+- **Quiet time includes pauses.** After `fg`, an idle job's counter covers the time it was stopped (`tracker.rs:146-149`).
 - **Titles can lose a word.** A flag without `=` is assumed to take the next word as its value, so `npm --silent install` drops "install" (`title.rs:47-52`).
 - **Python's name is matched case-sensitively** (`unwrap.rs:335-338`). If a Mac install reports itself as `Python`, its script won't be unwrapped. Unverified which installs do this.
 - **The ignore list is fixed in the code** (`ignore.rs:2-37`).
