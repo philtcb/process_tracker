@@ -1,10 +1,14 @@
 # process_tracker — State
 
 ## Now
-- The design is agreed and written down (`docs/DESIGN.md:1`); no code exists yet.
+- Child steps are merged. Cyan step names (`crates/tw/src/top.rs:89`) and a real build with steps showing are not yet tried by hand on the owner's Mac.
 
 ## Landed
-- Nothing yet.
+- `tw ls` lists terminal jobs by process group once 5 seconds old (`crates/tw-core/src/select.rs:10`, `:198`).
+- `tw top` refreshes every second; q, Esc or Ctrl-C quits (`crates/tw/src/top.rs:12`, `:34`).
+- Jobs show liveness such as working or quiet (`crates/tw-core/src/view.rs:60`).
+- `tw top` shows child steps, grouped with tree lines (`crates/tw-core/src/view.rs:199`).
+- Terminal names are cached, keeping refreshes cheap (`crates/tw-platform/src/macos.rs:24`).
 
 ## Next
-- Open the first board: a Cargo workspace and macOS terminal discovery (`docs/DESIGN.md:115`).
+- Add the progress bar and ANSI colours (UI elements 12, 14), then restore the steps 5-second rule (B11).
