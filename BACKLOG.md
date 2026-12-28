@@ -72,3 +72,15 @@ When the window is too short and steps are cut inside a nested group, a `├─`
 
 ### B19 · tw top stays under 1% CPU on slower Macs
 On some GitHub Mac runners the optimised CPU test measured 9.3 ms per refresh against the 10 ms limit, with 7.6 ms spent reading every process's command line (477 processes); another runner measured 3.3 ms, the owner's Mac 6.44 ms. Read command lines and folders only for processes on a terminal, their descendants and their parents (designed earlier as `needs_details` / `snapshot_for_jobs`; `crates/tw-platform/src/macos.rs`), proving `tw ls` picks the same jobs either way.
+
+### B? · One-liners with bunched flags never show their code in a title
+`perl -lne 'print if /password=(\w+)/' log.txt` is titled `password=(\w+) log.txt`, and `perl -ne`, `ruby -ne` and `node -pe process.env.TOKEN` show their code text the same way, so a secret written in the code can reach the screen. They should show as `Perl one-liner`, `Ruby one-liner` or `Node one-liner`. The one-liner checks match only the exact flag (`-e`), not a bunch ending in it (`crates/tw-core/src/unwrap.rs`, `PERL_RULES`, `RUBY_RULES`, `NODE_RULES`).
+
+### B? · A web-address password with `/`, `?` or `#` in it never shows, even in part
+`curl https://user:pa?ss@x.com` is titled `curl user:pa`, `curl https://user:pa/ss@x.com` is titled `curl ss@x.com`, and the plain word `curl user:pa/ss@host` is titled `curl ss@host`. The login is found only when the password has none of those characters (`without_login`, `crates/tw-core/src/unwrap.rs`).
+
+### B? · An idle job doesn't flash "working" when a helper and its own child exit together
+When `make`'s `sh` and the `cc` it ran both exit between two refreshes, or a parent collects a finished child more than two refreshes later, the child's CPU reaches the job uncredited and `tw top` shows `working` for one tick (`exited_credits`, `crates/tw-core/src/tracker.rs`).
+
+### B? · `perl -lI lib x.pl` is titled after its script
+It is titled `lib x.pl`: `-l` and `-0` take only digits, but they are treated as taking the rest of a bunch, so the `I` after them is missed (`attached_letters`, `crates/tw-core/src/unwrap.rs`). Rare.

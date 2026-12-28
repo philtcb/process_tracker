@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-**Liveness (working / quiet / paused) has passed its tests on a GitHub Mac, but nobody has tried it by hand yet, and real Ctrl-Z from a shell is untested.** It lives on the branch `claude/tw-liveness`. Everything below comes from reading the code.
+**Liveness (working / quiet / paused) has passed its tests on a GitHub Mac; the automated tests stop jobs with a signal, not a real Ctrl-Z from a shell.** Everything below comes from reading the code.
 
 `tw` takes a photo of every process on your Mac, groups the ones in your terminals into jobs, throws out the ones that aren't real work and gives the rest readable names. `tw ls` prints that once. `tw top` retakes it about every second and compares it with the last one to see who's still moving.
 
@@ -82,15 +82,15 @@ A job is listed once the current time minus its captain's start time is at least
 
 Think of a gym buddy glancing over every second: did your rep count move since the last look?
 
-**What gets measured.** For every process in the job, `tw` reads total CPU time, including finished child processes it has collected, and total bytes written to disk (`macos.rs:144-168`). CPU time arrives in Apple's internal clock units and is converted to nanoseconds (`macos.rs:183-188`).
+**What gets measured.** For every process in the job, `tw` reads total CPU time, including finished child processes it has collected, and total bytes written to disk (`macos.rs:226`). CPU time arrives in Apple's internal clock units and is converted to nanoseconds (`macos.rs:183-188`).
 
-**Working** means that since the last tick the job wrote any bytes to disk, or used CPU worth at least 1% of the elapsed time, about 10 ms per second (`tw-core/src/tracker.rs:6-7`, `:78-107`). A process that started since the last tick counts in full (`tracker.rs:89-95`).
+**Working** means that since the last tick the job wrote any bytes to disk, or used CPU worth at least 1% of the elapsed time, about 10 ms per second (`tw-core/src/tracker.rs:6-7`, `:78-107`). A process that started since the last tick counts in full. When a helper exits, macOS adds the CPU it used to its parent in one go; `tw` subtracts what it last saw the helper use, so an idle job doesn't look busy (`tracker.rs:63`, `:81`).
 
 **Quiet** means it did neither. The counter runs from the last time it worked, or from when `tw top` first saw it (`tracker.rs:143-161`).
 
 **Paused** means at least one of the job's process groups has every process stopped, as with Ctrl-Z (`tracker.rs:52-60`). It beats the other states (`tracker.rs:150-151`).
 
-**A dash** means nothing could be read, or this is the first look and there's nothing to compare with, or some processes couldn't be read and the rest did nothing (`tracker.rs:152-158`, `view.rs:29`).
+**A dash** means nothing could be read, or this is the first look and there's nothing to compare with, or some processes couldn't be read and the rest did nothing (`tracker.rs:152-165`, `view.rs:65`).
 
 `tw` remembers each job by terminal and process group. If the captain's process ID now has a different start time, it's a new player in an old jersey and the history resets (`tracker.rs:123-133`). Jobs that disappear are forgotten (`tracker.rs:120`). `tw ls` shows no liveness.
 
@@ -99,6 +99,7 @@ Think of a gym buddy glancing over every second: did your rep count move since t
 - **Liveness is tested on a Mac only through automated tests.** They stop a job with a stop signal, not a real Ctrl-Z from a shell, so that path is unconfirmed.
 - **Quiet does not mean stuck.** A job waiting on the network or a server can be perfectly healthy and use almost nothing.
 - **Partly unreadable jobs may show a dash.** Processes that can't be read are left out of the total, so `tw` can't tell whether an otherwise idle job is quiet (`tracker.rs:156-158`).
+- **A false "working" can still flash for a second** when a helper and its own child exit together (as when `make`'s `sh` runs `cc`), or when a parent collects a finished child more than two ticks late (`tracker.rs:63`).
 - **Quiet time includes pauses.** After `fg`, an idle job's counter covers the time it was stopped (`tracker.rs:146-149`).
 - **Titles can lose a word.** A flag without `=` is assumed to take the next word as its value, so `npm --silent install` drops "install" (`title.rs:47-52`).
 - **Python's name is matched case-sensitively** (`unwrap.rs:335-338`). If a Mac install reports itself as `Python`, its script won't be unwrapped. Unverified which installs do this.
