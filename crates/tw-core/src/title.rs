@@ -41,16 +41,18 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
     let mut words = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        let arg = without_login(&args[i]);
-        let arg = arg.as_ref();
+        let raw = args[i].as_str();
+        let arg = without_login(raw);
         i += 1;
-        if arg.starts_with('-') {
+        if raw.starts_with('-') {
             let takes_next = args.get(i).is_some_and(|next| !next.starts_with('-'));
-            if !arg.contains('=') && takes_next {
+            // A flag with `=` or a login in it already carries its value.
+            if !raw.contains('=') && arg == raw && takes_next {
                 i += 1;
             }
             continue;
         }
+        let arg = arg.as_ref();
         match arg_kind(arg) {
             ArgKind::Other => {}
             ArgKind::Path | ArgKind::Url => {
@@ -61,7 +63,8 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
             }
             ArgKind::Word => {
                 words.push(arg.to_string());
-                if let Some(next) = args.get(i).map(|next| without_login(next)) {
+                let next = args.get(i).filter(|next| !next.starts_with('-'));
+                if let Some(next) = next.map(|next| without_login(next)) {
                     if matches!(arg_kind(&next), ArgKind::Word) {
                         words.push(next.into_owned());
                     }
@@ -173,6 +176,13 @@ mod tests {
             ("bun run https://TOKEN@x.com/build.ts", "build.ts"),
             ("deno run https://TOKEN@x.com", "x.com"),
             ("npm install react@18", "npm install react@18"),
+            ("curl -uadmin:P@ssw0rd https://x.com/file", "curl file"),
+            (
+                "curl --proxy=bob:pw@proxy:8080 https://x.com/file",
+                "curl file",
+            ),
+            ("docker login --password=a:b@c", "docker login"),
+            ("git push --repo=a:b@host", "git push"),
         ];
         for (line, expected) in cases {
             let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
