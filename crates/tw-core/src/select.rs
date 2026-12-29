@@ -123,18 +123,23 @@ fn is_shell(p: &ProcRecord) -> bool {
     SHELL_NAMES.contains(&name.as_str())
 }
 
+/// The oldest descendant that speaks for a leader whose argv is unreadable.
+pub(crate) fn stand_in<'a>(leader: &ProcRecord, tree: &Tree<'a>) -> Option<&'a ProcRecord> {
+    if !leader.argv.is_empty() {
+        return None;
+    }
+    tree.descendants(leader.pid)
+        .into_iter()
+        .filter(|d| d.comm != leader.comm)
+        .min_by_key(|d| (d.start_secs, d.pid))
+}
+
 /// The command a leader really runs, looking at descendants if its argv is unreadable.
 fn real_command(leader: &ProcRecord, tree: &Tree) -> Command {
     if !leader.argv.is_empty() {
         return unwrap(&leader.argv);
     }
-    let mut below: Vec<&ProcRecord> = tree
-        .descendants(leader.pid)
-        .into_iter()
-        .filter(|d| d.comm != leader.comm)
-        .collect();
-    below.sort_by_key(|d| (d.start_secs, d.pid));
-    match below.first() {
+    match stand_in(leader, tree) {
         Some(d) if !d.argv.is_empty() => unwrap(&d.argv),
         Some(d) if is_ignored(&d.comm) || SHELL_NAMES.contains(&d.comm.as_str()) => Command::Repl,
         Some(d) => Command::Plain {

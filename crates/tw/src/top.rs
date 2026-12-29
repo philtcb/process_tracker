@@ -100,6 +100,7 @@ fn to_line(line: StyledLine) -> Line<'static> {
                 Style::Title => SpanStyle::new()
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
+                Style::Name => SpanStyle::new().fg(Color::Cyan),
                 Style::Reverse => {
                     SpanStyle::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
                 }
@@ -191,12 +192,18 @@ mod tests {
                 text: "c".into(),
                 style: Style::Title,
             },
+            tw_core::Segment {
+                text: "d".into(),
+                style: Style::Name,
+            },
         ]);
         let reverse = line.spans[0].style.add_modifier;
         assert_eq!(reverse, Modifier::REVERSED | Modifier::BOLD);
         assert_eq!(line.spans[1].style.add_modifier, Modifier::DIM);
         assert_eq!(line.spans[2].style.fg, Some(Color::Cyan));
         assert_eq!(line.spans[2].style.add_modifier, Modifier::BOLD);
+        assert_eq!(line.spans[3].style.fg, Some(Color::Cyan));
+        assert_eq!(line.spans[3].style.add_modifier, Modifier::empty());
     }
 
     #[test]

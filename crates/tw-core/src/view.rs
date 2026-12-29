@@ -19,8 +19,10 @@ pub enum Style {
     Dim,
     /// Reverse video, bold.
     Reverse,
-    /// A command's name: bold, in the accent colour.
+    /// A job's command name: bold, in the accent colour.
     Title,
+    /// A step's command name: in the accent colour, not bold.
+    Name,
 }
 
 /// A run of text in one style.
@@ -84,7 +86,7 @@ struct Row {
     steps: usize,
 }
 
-/// A title in the command style, with the leading folders of any path dimmed.
+/// A step's title in its name style, with the leading folders of any path dimmed.
 fn title_segments(title: &str) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut push = |text: &str, style: Style| match out.last_mut() {
@@ -95,7 +97,7 @@ fn title_segments(title: &str) -> Vec<Segment> {
     for word in title.split_inclusive(' ') {
         let cut = word.trim_end().rfind('/').map_or(0, |i| i + 1);
         push(&word[..cut], Style::Dim);
-        push(&word[cut..], Style::Title);
+        push(&word[cut..], Style::Name);
     }
     out
 }
@@ -299,13 +301,30 @@ fn truncate_line(line: StyledLine, width: usize) -> StyledLine {
     out
 }
 
-/// The header of `tw top` and one text row per job, or the empty message.
+/// One job row, with the command before the project name highlighted.
+fn job_row(job_title: &str, shown: &str, rest: String) -> StyledLine {
+    let head = job_title.rsplit_once(" · ").map_or(job_title, |(h, _)| h);
+    let cut = shown
+        .char_indices()
+        .nth(head.chars().count())
+        .map_or(shown.len(), |(i, _)| i);
+    let (name, project) = shown.split_at(cut);
+    let mut line = Vec::new();
+    if !name.is_empty() {
+        line.push(segment(name, Style::Title));
+    }
+    line.push(segment(format!("{project}{rest}"), Style::Plain));
+    line
+}
+
+/// The header of `tw top` and one row per job, or the empty message.
 fn job_lines(
     jobs: &[Job],
     liveness: &[Liveness],
     error: Option<&str>,
     width: usize,
-) -> Vec<String> {
+) -> Vec<StyledLine> {
+    let plain = |line: String| vec![segment(line, Style::Plain)];
     let header = match error {
         Some(e) => format!("tw top · error: {e} · q to quit"),
         None => {
@@ -313,9 +332,10 @@ fn job_lines(
             format!("tw top · {} {noun} · q to quit", jobs.len())
         }
     };
-    let mut lines = vec![truncate(&header, width)];
+    let mut lines = vec![plain(truncate(&header, width))];
     if jobs.is_empty() {
-        lines.push(truncate("No jobs running in your terminals.", width));
+        let empty = truncate("No jobs running in your terminals.", width);
+        lines.push(plain(empty));
         return lines;
     }
     let times: Vec<String> = jobs
@@ -342,11 +362,8 @@ fn job_lines(
     for ((job, time), label) in jobs.iter().zip(&times).zip(&labels) {
         let title = truncate(&job.title, w_title);
         let pad = " ".repeat(w_title - title.chars().count());
-        let row = format!(
-            "{title}{pad}  {time:>w_time$}  {label:<w_live$}  {}",
-            job.tty
-        );
-        lines.push(truncate(&row, width));
+        let rest = format!("{pad}  {time:>w_time$}  {label:<w_live$}  {}", job.tty);
+        lines.push(truncate_line(job_row(&job.title, &title, rest), width));
     }
     lines
 }
@@ -361,8 +378,7 @@ pub fn top_lines(
     height: usize,
 ) -> Vec<StyledLine> {
     let mut text = job_lines(jobs, liveness, error, width).into_iter();
-    let plain = |line: String| vec![segment(line, Style::Plain)];
-    let mut lines: Vec<StyledLine> = text.next().map(plain).into_iter().collect();
+    let mut lines: Vec<StyledLine> = text.next().into_iter().collect();
     let rows: Vec<Vec<Row>> = (0..jobs.len())
         .map(|i| {
             let mut rows = Vec::new();
@@ -379,7 +395,7 @@ pub fn top_lines(
     let rooms = share_lines(&wanted, height.saturating_sub(1 + jobs.len()));
     let mut trees = rows.into_iter().zip(rooms);
     for line in text {
-        lines.push(plain(line));
+        lines.push(line);
         if let Some((rows, room)) = trees.next() {
             let tree = fit_rows(rows, room);
             lines.extend(tree.into_iter().map(|l| truncate_line(l, width)));
@@ -515,7 +531,6 @@ mod tests {
     fn badges_are_reversed_and_folders_dimmed() {
         let steps = running(vec![step(1, None, "dist/index.js serve", 3)]);
         let lines = top_lines(&[job("make", 9, 1)], &[], &[steps], None, 80, 10);
-        assert_eq!(lines[1], [segment(text(&lines[1]), Style::Plain)]);
         assert_eq!(
             lines[2],
             [
@@ -523,9 +538,37 @@ mod tests {
                 segment("▸ RUNNING", Style::Reverse),
                 segment(" ", Style::Plain),
                 segment("dist/", Style::Dim),
-                segment("index.js serve", Style::Title),
+                segment("index.js serve", Style::Name),
                 segment(" ", Style::Plain),
                 segment("(0:03)", Style::Dim),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_job_rows_command_is_highlighted_and_its_project_is_not() {
+        let jobs = [job("npm install · web-app", 7, 1), job("make", 9, 2)];
+        let lines = top_lines(&jobs, &[], &[], None, 80, 10);
+        assert_eq!(
+            lines[1],
+            [
+                segment("npm install", Style::Title),
+                segment(" · web-app  0:07  —  ttys003", Style::Plain),
+            ]
+        );
+        assert_eq!(
+            lines[2],
+            [
+                segment("make", Style::Title),
+                segment("                   0:09  —  ttys003", Style::Plain),
+            ]
+        );
+        let cut = top_lines(&jobs[..1], &[], &[], None, 25, 10);
+        assert_eq!(
+            cut[1],
+            [
+                segment("npm in…", Style::Title),
+                segment("  0:07  —  ttys003", Style::Plain),
             ]
         );
     }
@@ -535,14 +578,14 @@ mod tests {
         assert_eq!(
             title_segments("curl https://x.com/a/data.json"),
             [
-                segment("curl ", Style::Title),
+                segment("curl ", Style::Name),
                 segment("https://x.com/a/", Style::Dim),
-                segment("data.json", Style::Title),
+                segment("data.json", Style::Name),
             ]
         );
         assert_eq!(
             title_segments("c++ a.cc"),
-            [segment("c++ a.cc", Style::Title)]
+            [segment("c++ a.cc", Style::Name)]
         );
     }
 

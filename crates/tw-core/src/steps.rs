@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ignore::{is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
-use crate::select::{Job, JobKey, Tree, MIN_AGE_SECS};
+use crate::select::{stand_in, Job, JobKey, Tree, MIN_AGE_SECS};
 use crate::title::title;
 use crate::unwrap::{program_name, strip_wrappers, unwrap, Command};
 
@@ -113,6 +113,9 @@ fn is_hidden(command: &Command) -> bool {
 fn job_steps(tree: &Tree, now_secs: i64, job: &Job) -> Vec<Step> {
     let leader = tree.by_pid.get(&job.pid).copied();
     let job_program = leader.map(|p| running(p).program);
+    let titled_program = leader
+        .and_then(|p| stand_in(p, tree))
+        .map(|p| running(p).program);
     let job_cwd = leader.and_then(|p| {
         p.cwd
             .as_deref()
@@ -138,6 +141,7 @@ fn job_steps(tree: &Tree, now_secs: i64, job: &Job) -> Vec<Step> {
             .flatten();
         let found = running(p);
         let repeats = job_program.as_ref() == Some(&found.program)
+            || titled_program.as_ref() == Some(&found.program)
             || parent.is_some_and(|i| steps[i].program == found.program);
         let young = now_secs - p.start_secs < MIN_AGE_SECS;
         if young || found.glue || repeats || is_hidden(&found.command) {
@@ -410,6 +414,26 @@ mod tests {
             shape(&found),
             [(22, None, "gyp.js"), (24, Some(22), "gen.py")]
         );
+    }
+
+    #[test]
+    fn the_command_that_titles_a_sudo_job_is_not_also_a_step() {
+        let found = |below: &[ProcRecord]| {
+            let mut procs = vec![proc(10, 1, 0, "-zsh", "zsh"), proc(20, 10, 900, "", "sudo")];
+            procs.extend_from_slice(below);
+            let snapshot = Snapshot {
+                procs,
+                now_secs: 1000,
+            };
+            let jobs = select_jobs(&snapshot, 501, &|_| false);
+            build_steps(&snapshot, &jobs).remove(0)
+        };
+        let sleep = proc(21, 20, 900, "sleep 300", "sleep");
+        assert!(found(std::slice::from_ref(&sleep)).is_empty());
+        let cat = proc(22, 10, 900, "cat", "cat");
+        assert_eq!(shape(&found(&[sleep, cat])), [(22, None, "cat")]);
+        let hidden = [proc(21, 20, 900, "", "installer")];
+        assert!(found(&hidden).is_empty());
     }
 
     #[test]
