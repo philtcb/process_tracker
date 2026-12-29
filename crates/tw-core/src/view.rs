@@ -19,10 +19,10 @@ pub enum Style {
     Dim,
     /// Reverse video, bold.
     Reverse,
-    /// A job's command name: bold, in the accent colour.
-    Title,
-    /// A step's command name: in the accent colour, not bold.
-    Name,
+    /// A job's command name: bold, in the job's colour.
+    Title(usize),
+    /// A step's command name: in its job's colour, not bold.
+    Name(usize),
 }
 
 /// A run of text in one style.
@@ -86,8 +86,8 @@ struct Row {
     steps: usize,
 }
 
-/// A step's title in its name style, with the leading folders of any path dimmed.
-fn title_segments(title: &str) -> Vec<Segment> {
+/// A step's title in its job's colour, with the leading folders of any path dimmed.
+fn title_segments(title: &str, colour: usize) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut push = |text: &str, style: Style| match out.last_mut() {
         Some(last) if last.style == style => last.text.push_str(text),
@@ -97,7 +97,7 @@ fn title_segments(title: &str) -> Vec<Segment> {
     for word in title.split_inclusive(' ') {
         let cut = word.trim_end().rfind('/').map_or(0, |i| i + 1);
         push(&word[..cut], Style::Dim);
-        push(&word[cut..], Style::Name);
+        push(&word[cut..], Style::Name(colour));
     }
     out
 }
@@ -198,7 +198,7 @@ fn job_nodes(steps: &JobSteps) -> Vec<Node> {
 }
 
 /// Draws a tree with `├─` and `└─` lines, one row per entry.
-fn tree_rows(nodes: &[Node], indent: &str, rows: &mut Vec<Row>) {
+fn tree_rows(nodes: &[Node], indent: &str, colour: usize, rows: &mut Vec<Row>) {
     for (i, node) in nodes.iter().enumerate() {
         let last = i + 1 == nodes.len();
         let branch = if last { "└─ " } else { "├─ " };
@@ -208,7 +208,7 @@ fn tree_rows(nodes: &[Node], indent: &str, rows: &mut Vec<Row>) {
                 let badge = if done { "✓ DONE" } else { "▸ RUNNING" };
                 line.push(segment(badge, Style::Reverse));
                 line.push(segment(" ", Style::Plain));
-                line.extend(title_segments(&node.title));
+                line.extend(title_segments(&node.title, colour));
                 line.push(segment(" ", Style::Plain));
                 line.push(segment(format!("({})", node.time), Style::Dim));
             }
@@ -231,7 +231,7 @@ fn tree_rows(nodes: &[Node], indent: &str, rows: &mut Vec<Row>) {
             lines,
             steps: node.count,
         });
-        tree_rows(&node.children, &inner, rows);
+        tree_rows(&node.children, &inner, colour, rows);
     }
 }
 
@@ -302,7 +302,7 @@ fn truncate_line(line: StyledLine, width: usize) -> StyledLine {
 }
 
 /// One job row, with the command before the project name highlighted.
-fn job_row(job_title: &str, shown: &str, rest: String) -> StyledLine {
+fn job_row(job_title: &str, shown: &str, rest: String, colour: usize) -> StyledLine {
     let head = job_title.rsplit_once(" · ").map_or(job_title, |(h, _)| h);
     let cut = shown
         .char_indices()
@@ -311,16 +311,22 @@ fn job_row(job_title: &str, shown: &str, rest: String) -> StyledLine {
     let (name, project) = shown.split_at(cut);
     let mut line = Vec::new();
     if !name.is_empty() {
-        line.push(segment(name, Style::Title));
+        line.push(segment(name, Style::Title(colour)));
     }
     line.push(segment(format!("{project}{rest}"), Style::Plain));
     line
+}
+
+/// The colour index of the job at `i`, or the first colour when none was given.
+fn colour_of(colours: &[usize], i: usize) -> usize {
+    colours.get(i).copied().unwrap_or(0)
 }
 
 /// The header of `tw top` and one row per job, or the empty message.
 fn job_lines(
     jobs: &[Job],
     liveness: &[Liveness],
+    colours: &[usize],
     error: Option<&str>,
     width: usize,
 ) -> Vec<StyledLine> {
@@ -359,11 +365,12 @@ fn job_lines(
         .max()
         .unwrap_or(0)
         .min(width.saturating_sub(fixed));
-    for ((job, time), label) in jobs.iter().zip(&times).zip(&labels) {
+    for (i, ((job, time), label)) in jobs.iter().zip(&times).zip(&labels).enumerate() {
         let title = truncate(&job.title, w_title);
         let pad = " ".repeat(w_title - title.chars().count());
         let rest = format!("{pad}  {time:>w_time$}  {label:<w_live$}  {}", job.tty);
-        lines.push(truncate_line(job_row(&job.title, &title, rest), width));
+        let row = job_row(&job.title, &title, rest, colour_of(colours, i));
+        lines.push(truncate_line(row, width));
     }
     lines
 }
@@ -373,17 +380,18 @@ pub fn top_lines(
     jobs: &[Job],
     liveness: &[Liveness],
     steps: &[JobSteps],
+    colours: &[usize],
     error: Option<&str>,
     width: usize,
     height: usize,
 ) -> Vec<StyledLine> {
-    let mut text = job_lines(jobs, liveness, error, width).into_iter();
+    let mut text = job_lines(jobs, liveness, colours, error, width).into_iter();
     let mut lines: Vec<StyledLine> = text.next().into_iter().collect();
     let rows: Vec<Vec<Row>> = (0..jobs.len())
         .map(|i| {
             let mut rows = Vec::new();
             if let Some(job_steps) = steps.get(i) {
-                tree_rows(&job_nodes(job_steps), "", &mut rows);
+                tree_rows(&job_nodes(job_steps), "", colour_of(colours, i), &mut rows);
             }
             rows
         })
@@ -432,7 +440,7 @@ mod tests {
         error: Option<&str>,
         width: usize,
     ) -> Vec<String> {
-        let lines = top_lines(jobs, liveness, &[], error, width, 100);
+        let lines = top_lines(jobs, liveness, &[], &[], error, width, 100);
         lines.iter().map(text).collect()
     }
 
@@ -455,7 +463,7 @@ mod tests {
     /// The step lines under one job on a screen of `height` lines.
     fn tree(steps: JobSteps, height: usize) -> Vec<String> {
         let jobs = [job("make", 9, 1)];
-        let lines = top_lines(&jobs, &[], &[steps], None, 80, height);
+        let lines = top_lines(&jobs, &[], &[steps], &[], None, 80, height);
         lines.iter().skip(2).map(text).collect()
     }
 
@@ -530,7 +538,7 @@ mod tests {
     #[test]
     fn badges_are_reversed_and_folders_dimmed() {
         let steps = running(vec![step(1, None, "dist/index.js serve", 3)]);
-        let lines = top_lines(&[job("make", 9, 1)], &[], &[steps], None, 80, 10);
+        let lines = top_lines(&[job("make", 9, 1)], &[], &[steps], &[], None, 80, 10);
         assert_eq!(
             lines[2],
             [
@@ -538,7 +546,7 @@ mod tests {
                 segment("▸ RUNNING", Style::Reverse),
                 segment(" ", Style::Plain),
                 segment("dist/", Style::Dim),
-                segment("index.js serve", Style::Name),
+                segment("index.js serve", Style::Name(0)),
                 segment(" ", Style::Plain),
                 segment("(0:03)", Style::Dim),
             ]
@@ -548,26 +556,26 @@ mod tests {
     #[test]
     fn a_job_rows_command_is_highlighted_and_its_project_is_not() {
         let jobs = [job("npm install · web-app", 7, 1), job("make", 9, 2)];
-        let lines = top_lines(&jobs, &[], &[], None, 80, 10);
+        let lines = top_lines(&jobs, &[], &[], &[], None, 80, 10);
         assert_eq!(
             lines[1],
             [
-                segment("npm install", Style::Title),
+                segment("npm install", Style::Title(0)),
                 segment(" · web-app  0:07  —  ttys003", Style::Plain),
             ]
         );
         assert_eq!(
             lines[2],
             [
-                segment("make", Style::Title),
+                segment("make", Style::Title(0)),
                 segment("                   0:09  —  ttys003", Style::Plain),
             ]
         );
-        let cut = top_lines(&jobs[..1], &[], &[], None, 25, 10);
+        let cut = top_lines(&jobs[..1], &[], &[], &[], None, 25, 10);
         assert_eq!(
             cut[1],
             [
-                segment("npm in…", Style::Title),
+                segment("npm in…", Style::Title(0)),
                 segment("  0:07  —  ttys003", Style::Plain),
             ]
         );
@@ -576,16 +584,16 @@ mod tests {
     #[test]
     fn title_split_handles_paths_and_urls() {
         assert_eq!(
-            title_segments("curl https://x.com/a/data.json"),
+            title_segments("curl https://x.com/a/data.json", 0),
             [
-                segment("curl ", Style::Name),
+                segment("curl ", Style::Name(0)),
                 segment("https://x.com/a/", Style::Dim),
-                segment("data.json", Style::Name),
+                segment("data.json", Style::Name(0)),
             ]
         );
         assert_eq!(
-            title_segments("c++ a.cc"),
-            [segment("c++ a.cc", Style::Name)]
+            title_segments("c++ a.cc", 0),
+            [segment("c++ a.cc", Style::Name(0))]
         );
     }
 
@@ -601,7 +609,7 @@ mod tests {
             running(vec![step(4, None, "w", 1)]),
         ];
         let screen = |height| -> Vec<String> {
-            let lines = top_lines(&jobs, &[], &steps, None, 80, height);
+            let lines = top_lines(&jobs, &[], &steps, &[], None, 80, height);
             lines.iter().map(text).collect()
         };
         assert_eq!(screen(7).len(), 7);
@@ -619,7 +627,7 @@ mod tests {
     fn step_lines_are_cut_to_the_width() {
         for width in 0..40 {
             let steps = running(vec![step(1, None, "dist/index.js serve", 3)]);
-            for line in top_lines(&[job("make", 9, 1)], &[], &[steps], None, width, 10) {
+            for line in top_lines(&[job("make", 9, 1)], &[], &[steps], &[], None, width, 10) {
                 assert!(text(&line).chars().count() <= width);
             }
         }
@@ -670,5 +678,35 @@ mod tests {
         let lines = text_lines(&[job("old", 90, 1), job("new", 10, 2)], &[], None, 80);
         assert!(lines[1].starts_with("old"));
         assert!(lines[2].starts_with("new"));
+    }
+
+    #[test]
+    fn a_jobs_steps_share_its_colour() {
+        let jobs = [job("a", 9, 1), job("b", 9, 2)];
+        let steps = [
+            running(vec![step(1, None, "x", 3)]),
+            JobSteps {
+                running: vec![step(2, None, "y", 3), step(3, Some(2), "z", 2)],
+                finished: vec![finished("w", 1, 1)],
+            },
+        ];
+        let lines = top_lines(&jobs, &[], &steps, &[1, 4], None, 80, 20);
+        let colours: Vec<Style> = lines
+            .iter()
+            .flatten()
+            .map(|s| s.style)
+            .filter(|s| matches!(s, Style::Title(_) | Style::Name(_)))
+            .collect();
+        assert_eq!(
+            colours,
+            [
+                Style::Title(1),
+                Style::Name(1),
+                Style::Title(4),
+                Style::Name(4),
+                Style::Name(4),
+                Style::Name(4),
+            ]
+        );
     }
 }

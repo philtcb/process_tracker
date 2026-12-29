@@ -117,7 +117,7 @@ fn a_finished_step_stays_beside_the_running_ones() {
         assert_eq!(jobs.len(), 1, "no job {}", job.pid);
         let running = tw_core::build_steps(&snap, &jobs);
         let steps = tracker.tick(&snap, &jobs, running);
-        tw_core::top_lines(&jobs, &[], &steps, None, 120, 40)
+        tw_core::top_lines(&jobs, &[], &steps, &[], None, 120, 40)
             .into_iter()
             .skip(2)
             .map(|line| line.into_iter().map(|s| s.text).collect())
