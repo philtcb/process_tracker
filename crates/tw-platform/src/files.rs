@@ -155,7 +155,7 @@ fn list_fds(pid: i32) -> Option<Vec<libc::proc_fdinfo>> {
     None
 }
 
-/// Fills one descriptor's details; false when it has closed or the kernel's layout differs.
+/// Fills one descriptor's details; None when it has closed or the kernel's layout differs.
 ///
 /// # Safety
 /// `T` must be plain data that is valid when all zero, matching `flavor`.
