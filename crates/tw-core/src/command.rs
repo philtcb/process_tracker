@@ -1,14 +1,15 @@
 //! A command line safe to show on screen: anything that could be a secret is hidden.
 
 use crate::title::subcommand;
-use crate::unwrap::{program_name, strip_wrappers, unwrap, Command};
+use crate::unwrap::{program_name, split_rewritten, strip_wrappers, unwrap, Command};
 
 /// What stands in for a hidden word or value.
 const HIDDEN: &str = "•••";
 
 /// Builds the command line from argv, showing only what is known to be harmless; None when empty.
 pub(crate) fn masked_command(argv: &[String]) -> Option<String> {
-    // A program that rewrites its title puts the whole command into the first word.
+    let argv = split_rewritten(argv);
+    // A title with later words left over still has to be split before it is safe to show.
     let rewritten = argv
         .first()
         .is_some_and(|a| !a.starts_with('/') && a.contains(char::is_whitespace));
@@ -18,7 +19,7 @@ pub(crate) fn masked_command(argv: &[String]) -> Option<String> {
             .map(String::from)
             .chain(rest.iter().cloned())
             .collect(),
-        _ => argv.to_vec(),
+        _ => argv.into_owned(),
     };
     let words: Vec<String> = words.into_iter().filter(|w| !w.is_empty()).collect();
     let (first, rest) = words.split_first()?;
@@ -215,6 +216,15 @@ mod tests {
         assert_eq!(
             masked(&["npm publish --otp 123456", "", ""]),
             "npm publish --otp •••"
+        );
+        assert_eq!(
+            masked(&["/usr/local/bin/tool --token s3cret"]),
+            "tool --token •••"
+        );
+        assert_eq!(masked(&["npm install @scope/pkg"]), "npm install •••");
+        assert_eq!(
+            masked(&["npm publish --otp 123456", "extra"]),
+            "npm publish --otp ••• •••"
         );
         assert_eq!(masked(&[]), "");
     }

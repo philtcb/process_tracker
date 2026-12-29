@@ -6,7 +6,7 @@ use crate::ignore::{is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
 use crate::select::{stand_in, Job, JobKey, Tree, MIN_AGE_SECS};
 use crate::title::title;
-use crate::unwrap::{program_name, strip_wrappers, unwrap, Command};
+use crate::unwrap::{program_name, split_rewritten, strip_wrappers, unwrap, Command};
 
 /// Shells that only glue other commands together.
 const PLAIN_SHELLS: &[&str] = &["sh", "bash", "zsh"];
@@ -75,8 +75,9 @@ struct Running {
 
 /// Reads a process's argv, falling back to its short name when argv is unreadable.
 fn running(p: &ProcRecord) -> Running {
-    let (command, name) = match strip_wrappers(&p.argv).first() {
-        Some(first) => (unwrap(&p.argv), program_name(first)),
+    let argv = split_rewritten(&p.argv);
+    let (command, name) = match strip_wrappers(&argv).first() {
+        Some(first) => (unwrap(&argv), program_name(first)),
         None => {
             let command = Command::Plain {
                 program: p.comm.clone(),

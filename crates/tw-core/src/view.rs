@@ -20,6 +20,8 @@ const PERCENT_WIDTH: usize = 3;
 const PANEL_LINES: usize = 9;
 /// The columns the panel's box takes on both sides of its text.
 const BOX_WIDTH: usize = 4;
+/// The lines the picked job's tree gets ahead of other jobs' trees.
+const PICKED_TREE_LINES: usize = 3;
 /// The keys listed in the header once a job is selected.
 const KEYS: &str = "↑↓ select · enter details · space fold · t tree · q quit";
 
@@ -362,6 +364,23 @@ fn share_lines(wanted: &[usize], mut spare: usize) -> Vec<usize> {
     given
 }
 
+/// Shares lines like `share_lines`, first making sure the picked job's tree has a few.
+fn share_with_picked(wanted: &[usize], spare: usize, picked: Option<usize>) -> Vec<usize> {
+    let given = share_lines(wanted, spare);
+    let Some(picked) = picked else {
+        return given;
+    };
+    let least = wanted[picked].min(PICKED_TREE_LINES).min(spare);
+    if given[picked] >= least {
+        return given;
+    }
+    let mut others = wanted.to_vec();
+    others[picked] = 0;
+    let mut given = share_lines(&others, spare - least);
+    given[picked] = least;
+    given
+}
+
 /// Fits one job's rows into `room` lines, counting the entries that did not fit.
 fn fit_rows(mut rows: Vec<Row>, room: usize, noun: (&str, &str)) -> Vec<StyledLine> {
     if rows.iter().map(Row::height).sum::<usize>() <= room {
@@ -689,7 +708,7 @@ pub fn top_lines(view: &TopView, width: usize, height: usize) -> Vec<StyledLine>
         .map(|(r, _)| r.iter().map(Row::height).sum())
         .collect();
     let spare = height.saturating_sub(1 + jobs.len() - first + panel_height);
-    let rooms = share_lines(&wanted, spare);
+    let rooms = share_with_picked(&wanted, spare, selected.map(|i| i - first));
     let mut trees = rows.into_iter().enumerate().skip(first).zip(rooms);
     for line in text.skip(first) {
         lines.push(line);
@@ -956,6 +975,45 @@ mod tests {
         let none = screen(3);
         assert!(none[1].starts_with('a') && none[2].starts_with('b'));
         assert_eq!(screen(2).len(), 2);
+    }
+
+    #[test]
+    fn the_picked_jobs_tree_gets_three_lines_from_other_trees() {
+        let jobs = [job("a", 9, 1), job("b", 9, 2), job("c", 9, 3)];
+        let steps =
+            [1, 2, 3].map(|_| running(["w", "x", "y", "z"].map(|t| step(1, None, t, 3)).to_vec()));
+        let tree = [1, 2, 3, 4].map(|pid| TreeProcess {
+            depth: 0,
+            name: "cc".into(),
+            pid,
+        });
+        let raw = [Shown::Steps, Shown::Steps, Shown::Tree(tree.to_vec())];
+        // The tree lines under each job on a screen with four to spare.
+        let under = |selected, shown: &[Shown]| -> Vec<usize> {
+            let view = TopView {
+                jobs: &jobs,
+                steps: &steps,
+                selected,
+                shown,
+                ..Default::default()
+            };
+            let lines: Vec<String> = top_lines(&view, 80, 8).iter().map(text).collect();
+            let mut counts = Vec::new();
+            for line in &lines[1..] {
+                match counts.last_mut() {
+                    Some(n) if line.starts_with(['├', '└', '│']) => *n += 1,
+                    _ => counts.push(0),
+                }
+            }
+            counts
+        };
+        assert_eq!(under(None, &[]), [2, 1, 1]);
+        assert_eq!(under(Some(2), &[]), [1, 0, 3]);
+        assert_eq!(under(Some(2), &raw), [1, 0, 3]);
+        assert_eq!(under(Some(0), &[]), [3, 1, 0]);
+        // A tree shorter than three lines only takes what it has.
+        assert_eq!(share_with_picked(&[5, 1], 2, Some(1)), [1, 1]);
+        assert_eq!(share_with_picked(&[5, 5], 2, Some(1)), [0, 2]);
     }
 
     #[test]

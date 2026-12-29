@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::ignore::{is_editor_or_pager, is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
 use crate::title::{project_name, title};
-use crate::unwrap::{is_interactive_shell, program_name, unwrap, Command};
+use crate::unwrap::{is_interactive_shell, program_name, split_rewritten, unwrap, Command};
 
 /// Jobs and steps younger than this are not listed.
 pub(crate) const MIN_AGE_SECS: i64 = 5;
@@ -116,7 +116,7 @@ impl<'a> Tree<'a> {
 }
 
 fn is_shell(p: &ProcRecord) -> bool {
-    let name = match p.argv.first() {
+    let name = match split_rewritten(&p.argv).first() {
         Some(a) => program_name(a),
         None => program_name(&p.comm),
     };
@@ -254,7 +254,7 @@ pub fn select_jobs(
         // An editor or pager anywhere in the group means the group is interactive.
         let has_editor = members.iter().any(|m| {
             is_editor_or_pager(&m.comm)
-                || m.argv
+                || split_rewritten(&m.argv)
                     .first()
                     .is_some_and(|a| is_editor_or_pager(&program_name(a)))
         });
@@ -410,6 +410,14 @@ mod tests {
         paused.tpgid = 10;
         paused.stopped = true;
         assert_eq!(run(vec![shell(), paused]).len(), 1);
+    }
+
+    #[test]
+    fn a_rewritten_title_names_only_the_subcommand() {
+        let argv = ["npm publish --otp 123456", "", ""].map(String::from);
+        assert_eq!(title(&unwrap(&argv), None), "npm publish");
+        let argv = ["npm install @scope/pkg".to_string()];
+        assert_eq!(title(&unwrap(&argv), None), "npm install");
     }
 
     #[test]

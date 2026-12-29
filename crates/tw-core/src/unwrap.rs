@@ -28,8 +28,24 @@ pub fn program_name(arg0: &str) -> String {
     base.trim_start_matches('-').to_string()
 }
 
+/// Splits a process title that was rewritten into argv[0] back into words.
+pub(crate) fn split_rewritten(argv: &[String]) -> Cow<'_, [String]> {
+    let rewritten = argv.split_first().is_some_and(|(first, rest)| {
+        let mut words = first.split_whitespace();
+        // A path with a space in it and no flags is a real program path, not a rewritten title.
+        let looks_rewritten =
+            words.next().is_some_and(|w| !w.contains('/')) || words.any(|w| w.starts_with('-'));
+        first.contains(char::is_whitespace) && looks_rewritten && rest.iter().all(String::is_empty)
+    });
+    if !rewritten {
+        return Cow::Borrowed(argv);
+    }
+    Cow::Owned(argv[0].split_whitespace().map(String::from).collect())
+}
+
 /// True when argv is a shell with no script and no `-c`.
 pub fn is_interactive_shell(argv: &[String]) -> bool {
+    let argv = split_rewritten(argv);
     let Some(first) = argv.first() else {
         return false;
     };
@@ -39,7 +55,7 @@ pub fn is_interactive_shell(argv: &[String]) -> bool {
 
 /// Peels wrappers and interpreters off argv to find the real command.
 pub fn unwrap(argv: &[String]) -> Command {
-    classify(strip_wrappers(argv))
+    classify(strip_wrappers(&split_rewritten(argv)))
 }
 
 /// Drops the leading wrappers and their flags, keeping at least the last program.
@@ -621,6 +637,13 @@ mod tests {
     }
 
     #[test]
+    fn a_spaced_program_path_is_not_split() {
+        let argv = vec!["/Applications/My App/bin/tool".to_string()];
+        assert_eq!(split_rewritten(&argv).len(), 1);
+        let argv = vec!["/usr/local/bin/tool --token s3cret".to_string()];
+        assert_eq!(split_rewritten(&argv).len(), 3);
+    }
+    #[test]
     fn python_script() {
         assert_eq!(
             unwrap(&argv("python3 scrape.py --pages 50")),
@@ -634,6 +657,36 @@ mod tests {
                 args: Vec::new()
             }
         );
+    }
+
+    #[test]
+    fn a_title_rewritten_into_the_first_word_is_split() {
+        let words = |a: &[&str]| -> Vec<String> { a.iter().map(|w| w.to_string()).collect() };
+        let split = |a: &[&str]| split_rewritten(&words(a)).into_owned();
+        assert_eq!(
+            split(&["npm publish --otp 123456", "", ""]),
+            argv("npm publish --otp 123456")
+        );
+        assert_eq!(
+            split(&["/usr/local/bin/tool --token s3cret"]),
+            argv("/usr/local/bin/tool --token s3cret")
+        );
+        assert_eq!(
+            split(&["npm install @scope/pkg"]),
+            argv("npm install @scope/pkg")
+        );
+        // Real later words mean the first one is a path with a space in it.
+        let spaced = words(&["/My Apps/tool", "-v"]);
+        assert_eq!(split_rewritten(&spaced).as_ref(), spaced);
+        assert_eq!(
+            unwrap(&words(&["npm install @scope/pkg"])),
+            plain("npm", "install @scope/pkg")
+        );
+        assert_eq!(
+            unwrap(&words(&["python3 -c print(1)", ""])),
+            Command::OneLiner("Python one-liner".into())
+        );
+        assert!(is_interactive_shell(&words(&["bash -i", ""])));
     }
 
     #[test]

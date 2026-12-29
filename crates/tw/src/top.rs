@@ -90,7 +90,8 @@ impl Picker {
                 };
                 match code {
                     KeyCode::Enter => self.panel = !self.panel,
-                    KeyCode::Char(' ') => toggle(&mut self.folded, job),
+                    // Folding has nothing to act on while the raw tree is shown.
+                    KeyCode::Char(' ') if !self.raw.contains(&job) => toggle(&mut self.folded, job),
                     KeyCode::Char('t') => toggle(&mut self.raw, job),
                     _ => {}
                 }
@@ -561,6 +562,23 @@ mod tests {
         press(&mut picker, KeyCode::Enter, &jobs);
         assert_eq!(picker.panel_job(), None);
         assert_eq!(picker.shown(&Snapshot::default(), &jobs)[1], Shown::Steps);
+    }
+
+    #[test]
+    fn space_does_nothing_while_the_raw_tree_is_shown() {
+        let jobs = [keyed(1)];
+        let mut picker = Picker::default();
+        for code in [KeyCode::Down, KeyCode::Char('t'), KeyCode::Char(' ')] {
+            press(&mut picker, code, &jobs);
+        }
+        assert!(picker.folded.is_empty());
+        // A fold made before the tree was opened is still there after it closes.
+        press(&mut picker, KeyCode::Char('t'), &jobs);
+        press(&mut picker, KeyCode::Char(' '), &jobs);
+        press(&mut picker, KeyCode::Char('t'), &jobs);
+        press(&mut picker, KeyCode::Char(' '), &jobs);
+        press(&mut picker, KeyCode::Char('t'), &jobs);
+        assert_eq!(picker.shown(&Snapshot::default(), &jobs), [Shown::Folded]);
     }
 
     #[test]

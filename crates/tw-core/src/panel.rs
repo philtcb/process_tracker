@@ -67,6 +67,12 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Formats a number of threads.
+fn thread_count(threads: u32) -> String {
+    let noun = if threads == 1 { "thread" } else { "threads" };
+    format!("{threads} {noun}")
+}
+
 /// The deepest folder that holds every one of the files.
 fn common_folder(files: &BTreeSet<&PathBuf>) -> Option<String> {
     let mut folders = files.iter().filter_map(|f| f.parent());
@@ -130,8 +136,7 @@ impl PanelTracker {
         process.extend(own_percent(job.pid).map(|p| format!("CPU {p}%")));
         if let Some((_, d)) = details.iter().find(|d| d.0 == job.pid) {
             process.push(format_bytes(d.memory));
-            let noun = if d.threads == 1 { "thread" } else { "threads" };
-            process.push(format!("{} {noun}", d.threads));
+            process.push(thread_count(d.threads));
         }
         process.push(format!("pid {}", job.pid));
 
@@ -248,7 +253,7 @@ impl PanelBody {
             } => {
                 let mut parts = Vec::new();
                 parts.extend(cpu_percent.map(|p| format!("CPU {p}%")));
-                parts.extend(threads.map(|t| format!("{t} threads")));
+                parts.extend(threads.map(thread_count));
                 parts.extend(memory.map(format_bytes));
                 parts.extend(growing.map(|g| {
                     let word = if g { "growing" } else { "not growing" };
@@ -415,6 +420,19 @@ mod tests {
             read(Some(phase)).body.lines(80),
             ["ld 90% · cc1 50%", "Finished  cc1 ×3"]
         );
+    }
+
+    #[test]
+    fn one_thread_is_singular() {
+        assert_eq!(thread_count(1), "1 thread");
+        assert_eq!(thread_count(2), "2 threads");
+        let body = PanelBody::Computing {
+            cpu_percent: None,
+            threads: Some(1),
+            memory: None,
+            growing: None,
+        };
+        assert_eq!(body.lines(80), ["1 thread"]);
     }
 
     #[test]
