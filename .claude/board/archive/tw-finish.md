@@ -1,11 +1,11 @@
 # Board: finish what tw already does
 
-Round: 7 · Status: done (awaiting owner's Mac check)
+Round: 9 · Status: done (all rounds pass on the owner's Mac except round 5 colours, pending)
 Closes: B2, B5, B6, B7, B8, B9, B10, B11, B13, B15, B16, B17, B18, B19
 
 ## CHECKPOINT
 
-Done on Linux and GitHub's Mac: 4 commits (67a003d, cfa5540, 35454d4, 31dbce1). Extra owner-approved round fixed the attached-flag login leak. Audit: no title leak in tested forms; goal 1's hand check and slower-Mac CPU need the owner's Mac. Leftovers filed as four B? items.
+Round 4 done (b6f2391) and passed on the owner's Mac. Now build Round 5 (5a) only.
 
 ## GOALS
 
@@ -15,7 +15,7 @@ Done on Linux and GitHub's Mac: 4 commits (67a003d, cfa5540, 35454d4, 31dbce1). 
 
 ## DO NOT
 
-- Do not add features: no progress bar, colours, sparkline, phase, history or new subcommands.
+- Do not add features: no progress bar, sparkline, phase, history or new subcommands. The only colour changes are items 4a and 5a.
 - Do not work on `sudo` real names (B1), the start-up flash (B3), wide characters (B4) or tree lines on short screens (B14).
 - Do not show any flag, or the word after a flag, in a title.
 - Do not change the CPU budget or its CI policy in `crates/tw-platform/tests/cpu.rs` (10 ms on a Mac; on CI warn at 10 ms, fail at 20 ms; debug only reports).
@@ -47,6 +47,13 @@ Done on Linux and GitHub's Mac: 4 commits (67a003d, cfa5540, 35454d4, 31dbce1). 
   3a. **Idle helper exits (B5).** When a job member disappears between ticks and its parent is still a member, the parent's next CPU rise is reduced by the CPU the vanished member had used when last seen, never below zero. Work by processes never seen in an earlier tick still counts in full. A member that vanishes may already have been reaped before this tick's usage read, so its credit is held for its parent and used against the parent's rise in this tick and the next; unused credit is then dropped. Add `ppid` to `Member` if needed.
   3b. **Partly unreadable jobs (B6).** If some members' usage can't be read and the readable ones did no work, the job shows `—` (`Liveness::Unknown`), not `quiet`. If the readable ones worked, it shows `working`.
   3c. **Detached steps (B13).** A step that leaves its job but is still running anywhere (same pid and start time in the snapshot) is not marked `✓ DONE`. If it later exits while the job is still listed, it becomes DONE with its full duration. `StepTracker::tick` gets the snapshot's live processes to tell the two apart.
+
+  **Round 4: styling and the sudo step**
+  4a. **Styling in `tw top`.** On a job row, the command name part of the title (before ` · project`) is bold cyan; the project, time, liveness and terminal stay as now. On a step row, the command name is cyan without bold. Badges (reverse video) and dim paths and times stay as now. `tw ls` output is unchanged. Files: `crates/tw-core/src/view.rs` (styles), `crates/tw/src/top.rs` (mapping and its test).
+  4b. **No repeated sudo step.** When a job's leader has unreadable argv and its title comes from a descendant (`real_command`, `crates/tw-core/src/select.rs`), a step whose program equals that descendant's program is skipped like a repeat of the job's own program (`job_program`, `crates/tw-core/src/steps.rs`). `sudo sleep 60` shows no `sleep` step; `sudo sleep 300 | cat` still shows `cat`.
+
+  **Round 5: a colour per job**
+  5a. **Each job title gets its own colour in `tw top`.** Palette of six terminal colours, in this order: cyan, magenta, yellow, green, blue, light magenta (no red). A job keeps its colour while `tw top` is open: the first time a full title (command and project) is seen it gets the first palette colour not used by any job on screen, or the least-used one if all six are taken. The job row's command part stays bold in that colour; its step names use the same colour, not bold. Colours are remembered by title, so the same title that returns gets the same colour; forget titles not seen for 60 s. `tw ls` output is unchanged. Files: `crates/tw-core/src/view.rs` (style carries a colour index), `crates/tw/src/top.rs` (palette, mapping and the remembering), with tests.
 
 - **Reuse:** `bunch_takes_next` and `skip_flags` (`crates/tw-core/src/unwrap.rs`); `MIN_AGE_SECS` (`crates/tw-core/src/select.rs:10`); `Tree` and the step builder (`crates/tw-core/src/steps.rs`); `ratatui::try_init`; the `snapshot_with_stats` phases (`crates/tw-platform/src/macos.rs`).
 - **Do not rebuild:** `tw ls`, `tw top`'s screen and keys, liveness states, the terminal-name cache, the step builder and its grouping, the cyan bold step names, and the flag-value rule in `subcommand` (`crates/tw-core/src/title.rs`). Change only the parts the items above name.
@@ -472,3 +479,56 @@ CORRECT
   - `git clone git@github.com:a/b.git
 
 [truncated by board_write hook]
+
+
+## [coder] 2026-12-29 09:59
+
+Round 4 (4a, 4b) is built and uncommitted. Nothing was tried on a Mac, so cyan step names and a real `sudo` job still need the owner's hand check. I did not spawn tester: this session has no Agent tool.
+
+FILES:
+/home/user/process_tracker/crates/tw-core/src/view.rs
+/home/user/process_tracker/crates/tw/src/top.rs
+/home/user/process_tracker/crates/tw-core/src/steps.rs
+/home/user/process_tracker/crates/tw-core/src/select.rs
+
+STRUCTURAL:
+- New `Style::Name` (cyan, not bold) is used for step names. `Style::Title` (bold cyan) is now used only for the command on a job row.
+- `select.rs` has a new `pub(crate) fn stand_in`, the descendant that titles a job whose leader has unreadable argv. `real_command` and the step builder both use it.
+- `tw ls` output code is untouched; only `top_lines` and its private helpers changed in `view.rs`.
+
+UNSURE:
+- On a job row, everything before the last ` · ` is bold cyan, including the subcommand (`npm install`). Paths there are not dimmed.
+- As with the job's own program, 4b skips every step in the job with the titling program, however deep. For example, a `make` nested under `sudo make` shows no step.
+
+CHECK: clean. `cargo check --workspace`, and `cargo clippy --workspace --all-targets -- -D warnings` on Linux and aarch64-apple-darwin.
+
+TESTS RUN: `cargo test -p tw-core` 82 passed. `cargo test -p tw` passed, including the styling test in `top.rs` and the piped-stdout test. New tests cover the job-row highlight (including a cut title) and the `sudo` step skip. No lines in `docs/how-it-works.md` became untrue, so it is unchanged.
+
+
+## [coder] 2026-12-29 10:20
+
+Round 5 (5a) is built and uncommitted. I did not spawn tester, because I have no Agent tool here. Run it yourself if you want it.
+Not tried on a Mac: the colours have not been seen on a real screen. The Mac test files were only compile-checked for aarch64-apple-darwin, not run.
+I also edited two files outside your list: the Mac tests `tw-platform/tests/cpu.rs` and `macos.rs` call `top_lines` and no longer compiled. Each now passes `&[]` for colours. The CPU budget and policy are unchanged.
+
+FILES (all under /home/user/process_tracker/):
+crates/tw-core/src/view.rs
+crates/tw/src/top.rs
+crates/tw-platform/tests/cpu.rs
+crates/tw-platform/tests/macos.rs
+
+STRUCTURAL:
+- `tw_core::top_lines` takes a new `colours: &[usize]` argument (one per job, after `steps`; a missing entry means the first colour).
+- `Style::Title` and `Style::Name` now carry that colour index. `lib.rs` is unchanged.
+- The palette and the title-to-colour memory (`Colours`) are in `top.rs`. Colours are assigned once per refresh, not once per draw.
+
+UNSURE (judgement calls on 5a, worth a check):
+- A title on screen keeps its colour even after a gap of more than 60 s between refreshes (for example, `tw top` itself was suspended).
+- A remembered title that is off screen does not reserve its colour. A new title can take it, so the two share it if the old one returns within 60 s. I read "not used by any job on screen" as requiring this.
+- Two jobs with the same title share a colour and count as two uses when picking the least-used one.
+
+CHECK: clean. `cargo check --workspace`; `cargo clippy --workspace -- -D warnings` for Linux and aarch64-apple-darwin, each also with `--all-targets`; `cargo fmt --check`.
+TESTS RUN:
+- `cargo test -p tw-core`: passed, including the new test that steps share their job's colour.
+- `cargo test -p tw`: passed (8 unit tests and 1 piped-stdout test), including new ones for different titles, a returning title and reuse of the least-used colour.
+- `tw ls` text: its renderer (`crates/tw-core/src/format.rs`) is untouched and its existing text test passed in the `tw-core` run. I added no new test for it.
