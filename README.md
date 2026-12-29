@@ -43,8 +43,10 @@ Keys in `tw top`:
 **Never listed:** editors, pagers, shells and other interactive programs (`vim`,
 `less`, `top`, `python3` at its prompt, `tmux`, `ssh`), and `tw` itself.
 **Titles never show flags,** the word after a flag, logins in web addresses, or
-one-liner code, so passwords and tokens typed on the command line stay off the
-screen. The details panel's command line hides every flag value as `•••`.
+one-liner code, which keeps most passwords and tokens off the screen. The details
+panel's command line hides every flag value as `•••`. A secret typed as a plain
+word (`redis-cli AUTH secret`, `vault login secret`) or as the last part of a web
+address (a Slack webhook) can still show; see `BACKLOG.md`.
 
 ## Build and run
 

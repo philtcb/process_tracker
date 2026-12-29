@@ -84,3 +84,24 @@ When `make`'s `sh` and the `cc` it ran both exit between two refreshes, or a par
 
 ### B? · `perl -lI lib x.pl` is titled after its script
 It is titled `lib x.pl`: `-l` and `-0` take only digits, but they are treated as taking the rest of a bunch, so the `I` after them is missed (`attached_letters`, `crates/tw-core/src/unwrap.rs`). Rare.
+
+### B? · A secret in the last part of a web address never shows in a title
+`curl https://hooks.slack.com/services/T0/B0/SECRETTOK` is titled `curl SECRETTOK` in `tw ls` and `tw top`, because a URL's title word is its last path part (`last_part`, `crates/tw-core/src/title.rs`). Webhook and signed-download URLs carry their token there.
+
+### B? · A password typed as a plain word never shows in a title or the details panel
+`redis-cli AUTH secret`, `vault login secret`, `htpasswd -b file bob secret` and `sqlplus scott/secret` show the secret in the title, and the details panel repeats title words as they are (`subcommand`, `crates/tw-core/src/title.rs`; `masked_command`, `crates/tw-core/src/command.rs`).
+
+### B? · A rewritten process title followed by other words never shows a flag value
+When a process rewrites argv[0] into one spaced string but leaves other non-empty words after it (argv `["tool --token s3cret", "frag"]`), the title shows `tool --token s3cret frag`, and a `/usr/local/bin/tool …` form shows in the panel too (`split_rewritten`, `crates/tw-core/src/unwrap.rs`; `masked_command`, `crates/tw-core/src/command.rs`). How often real Mac processes do this is unknown.
+
+### B? · `deno eval` and `node --eval=` one-liners get a one-liner title
+`deno eval SECRETCODE` is titled with its code, and `node --eval=…` is read as a REPL, so its job is probably never listed (`classify`, `crates/tw-core/src/unwrap.rs`).
+
+### B? · The picked job's steps or raw tree always get some room in `tw top`
+When job rows and the details panel fill the screen, pressing `space` or `t` on the picked job can show nothing (`share_with_picked`, `crates/tw-core/src/view.rs`).
+
+### B? · Uploads aren't labelled "downloading"
+`git push` and other uploads over TCP show the phase `downloading` (`phase_of`, `crates/tw-core/src/activity.rs`).
+
+### B? · The sparkline doesn't flicker at borderline window widths
+The time and state columns still change width between ticks, so at some window widths the sparkline appears and disappears (`job_lines`, `crates/tw-core/src/view.rs`).
