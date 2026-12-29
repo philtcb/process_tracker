@@ -56,21 +56,25 @@ fn building<'a>(
     work: &Work,
     name_of: &impl Fn(i32) -> Option<&'a str>,
 ) -> Option<Phase> {
-    let busy: Vec<i32> = work
+    let busy: Vec<_> = work
         .members
         .iter()
         .filter(|m| m.pid != job.pid && m.own_cpu_ns > 0)
-        .map(|m| m.pid)
         .collect();
     if busy.len() < 2 {
         return None;
     }
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for name in busy.into_iter().filter_map(name_of) {
-        *counts.entry(name).or_default() += 1;
+    // Each program's busy processes and the CPU they used between them.
+    let mut counts: HashMap<&str, (usize, u64)> = HashMap::new();
+    for member in busy {
+        if let Some(name) = name_of(member.pid) {
+            let entry = counts.entry(name).or_default();
+            entry.0 += 1;
+            entry.1 += member.own_cpu_ns;
+        }
     }
-    // Equal counts go to the first name in order, so the label does not flicker.
-    let (program, count) = counts
+    // A full tie goes to the first name in order, so the label does not flicker.
+    let (program, (count, _)) = counts
         .into_iter()
         .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))?;
     Some(Phase::Building {
@@ -122,6 +126,18 @@ impl ActivityTracker {
                 let mut largest: Option<(u64, u64)> = None;
                 for member in &job.members {
                     let Some(files) = open_of(member.pid) else {
+                        // An unreadable tick ages the history instead of losing it.
+                        let same = |id: &FileId| (id.0, id.1) == (member.pid, member.start_secs);
+                        for (id, before) in previous.iter().filter(|(id, _)| same(id)) {
+                            let since_rise = before.since_rise.map(|n| n.saturating_add(1));
+                            self.reading.insert(
+                                *id,
+                                Reading {
+                                    since_rise,
+                                    ..*before
+                                },
+                            );
+                        }
                         continue;
                     };
                     for file in &files.reading {
@@ -357,6 +373,38 @@ mod tests {
             percents(&[&one, &two, &two, &two, &two, &one, &one]),
             [None, Some(20), Some(20), Some(20), None, None, None]
         );
+    }
+
+    #[test]
+    fn an_unreadable_tick_keeps_the_read_history() {
+        let j = job(&[]);
+        let mut activity = ActivityTracker::default();
+        let mut percent = |position: Option<u64>| {
+            let open = |_| {
+                Some(OpenFiles {
+                    reading: vec![OpenFile {
+                        fd: 3,
+                        device: 1,
+                        inode: 1,
+                        position: position?,
+                        size: 10 * MB,
+                    }],
+                    tcp_connections: 0,
+                })
+            };
+            let jobs = std::slice::from_ref(&j);
+            let tracker = Tracker::default();
+            activity.tick(&tracker, jobs, &[Liveness::Working], open, name)[0].percent
+        };
+        assert_eq!(percent(Some(MB)), None);
+        assert_eq!(percent(None), None);
+        assert_eq!(percent(Some(2 * MB)), Some(20));
+    }
+
+    #[test]
+    fn a_tie_between_programs_goes_to_the_busier_one() {
+        let used = [(21, 10, 0), (22, 10, 0), (23, 90, 0), (24, 90, 0)];
+        assert_eq!(phase(&used, &[]), building_of("ld", 2));
     }
 
     #[test]

@@ -62,6 +62,17 @@ impl Work {
             || (cpu > 0 && cpu * 100 >= self.wall.as_nanos() * WORKING_CPU_PERCENT)
     }
 
+    /// CPU time as a percentage of one core over the tick.
+    pub(crate) fn percent(&self, cpu_ns: u64) -> u64 {
+        (u128::from(cpu_ns) * 100 / self.wall.as_nanos().max(1)) as u64
+    }
+
+    /// How fast the job wrote to disk over the tick.
+    pub(crate) fn bytes_per_sec(&self) -> u64 {
+        let nanos = self.wall.as_nanos().max(1);
+        (u128::from(self.bytes_written) * 1_000_000_000 / nanos) as u64
+    }
+
     /// The sparkline level of this tick's CPU use.
     fn level(&self) -> char {
         let top = LEVELS.len() as u128 - 1;

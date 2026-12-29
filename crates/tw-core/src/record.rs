@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// Device number the kernel reports for "no controlling terminal".
@@ -44,6 +45,27 @@ pub struct OpenFiles {
     pub reading: Vec<OpenFile>,
     /// TCP connections in the established state.
     pub tcp_connections: usize,
+}
+
+/// One TCP connection of a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcpPeer {
+    /// Tells one socket from another when processes share it.
+    pub socket: u64,
+    /// The other end of the connection.
+    pub address: SocketAddr,
+    pub state: &'static str,
+}
+
+/// What only the details panel needs to know about one process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcDetails {
+    /// Resident memory in bytes.
+    pub memory: u64,
+    pub threads: u32,
+    /// Regular files open for writing.
+    pub writing: Vec<PathBuf>,
+    pub peers: Vec<TcpPeer>,
 }
 
 /// Every process on the machine plus the time the scan was taken.

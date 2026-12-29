@@ -13,7 +13,7 @@ use std::fmt;
 use std::collections::{HashMap, HashSet};
 #[cfg(any(target_os = "macos", test))]
 use tw_core::ProcRecord;
-use tw_core::{OpenFiles, Snapshot, Usage};
+use tw_core::{OpenFiles, ProcDetails, Snapshot, Usage};
 
 /// A failure to read the process list.
 #[derive(Debug)]
@@ -103,6 +103,18 @@ pub fn open_files(pid: i32) -> Option<OpenFiles> {
 /// The files a process is reading and its TCP connections; None when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 pub fn open_files(_pid: i32) -> Option<OpenFiles> {
+    None
+}
+
+/// What the details panel shows about a process; None when it cannot be read.
+#[cfg(target_os = "macos")]
+pub fn details(pid: i32) -> Option<ProcDetails> {
+    files::details(pid)
+}
+
+/// What the details panel shows about a process; None when it cannot be read.
+#[cfg(not(target_os = "macos"))]
+pub fn details(_pid: i32) -> Option<ProcDetails> {
     None
 }
 

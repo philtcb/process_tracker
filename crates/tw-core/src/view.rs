@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::activity::{Activity, Phase};
 use crate::format::{fitting, format_duration, format_elapsed, format_quiet, width};
+use crate::panel::Panel;
 use crate::select::Job;
-use crate::steps::{JobSteps, Step};
+use crate::steps::{JobSteps, Step, TreeProcess};
 use crate::tracker::{Liveness, TRACE_TICKS};
 
 const COLUMN_GAP: usize = 2;
@@ -15,6 +16,12 @@ const FINISHED_SHOWN: usize = 3;
 const BAR_CELLS: usize = 10;
 /// How wide the widest percentage, `99%`, is.
 const PERCENT_WIDTH: usize = 3;
+/// The most lines the details panel takes, its box included.
+const PANEL_LINES: usize = 9;
+/// The columns the panel's box takes on both sides of its text.
+const BOX_WIDTH: usize = 4;
+/// The keys listed in the header once a job is selected.
+const KEYS: &str = "↑↓ select · enter details · space fold · t tree · q quit";
 
 /// How one piece of a line is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +44,8 @@ pub enum Style {
 pub struct Segment {
     pub text: String,
     pub style: Style,
+    /// Part of the selected job's row, drawn bold and underlined.
+    pub selected: bool,
 }
 
 /// One screen line.
@@ -46,6 +55,7 @@ fn segment(text: impl Into<String>, style: Style) -> Segment {
     Segment {
         text: text.into(),
         style,
+        selected: false,
     }
 }
 
@@ -233,6 +243,80 @@ fn tree_rows(nodes: &[Node], depth: usize, colour: usize, rows: &mut Vec<Row>) {
     }
 }
 
+/// How one job's processes are listed under its row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    #[default]
+    Steps,
+    /// All its steps on one line.
+    Folded,
+    /// Every process of the job instead of its steps.
+    Tree(Vec<TreeProcess>),
+}
+
+/// One line that stands for all of a job's steps.
+fn folded_rows(steps: &JobSteps) -> Vec<Row> {
+    let running = steps.running.len();
+    let total = running + steps.finished.iter().map(|f| f.count).sum::<usize>();
+    if total == 0 {
+        return Vec::new();
+    }
+    let noun = if total == 1 { "step" } else { "steps" };
+    let text = format!("▸ {total} {noun} ({running} running)");
+    vec![Row {
+        depth: 0,
+        entry: vec![segment(text, Style::Plain)],
+        folder: None,
+        steps: total,
+    }]
+}
+
+/// A job's processes as tree entries, `name (pid)`.
+fn process_rows(tree: &[TreeProcess], colour: usize) -> Vec<Row> {
+    tree.iter()
+        .map(|p| Row {
+            depth: p.depth,
+            entry: vec![
+                segment(printable(&p.name), Style::Name(colour)),
+                segment(format!(" ({})", p.pid), Style::Dim),
+            ],
+            folder: None,
+            steps: 1,
+        })
+        .collect()
+}
+
+/// Text with anything that would move the cursor replaced.
+fn printable(text: &str) -> String {
+    text.replace(|c: char| c.is_control(), "?")
+}
+
+/// The details panel as a box `max` columns wide, cut from the bottom to `room` lines.
+fn panel_lines(panel: &Panel, max: usize, room: usize) -> Vec<StyledLine> {
+    let room = room.min(PANEL_LINES);
+    if room < 2 || max < BOX_WIDTH {
+        return Vec::new();
+    }
+    let inner = max - BOX_WIDTH;
+    let mut text = vec![format!("Process  {}", panel.process)];
+    text.extend(panel.command.iter().map(|c| format!("Command  {c}")));
+    text.extend(panel.body.lines(inner));
+    text.truncate(room - 2);
+    let rule = "─".repeat(max - 2);
+    let mut lines = vec![vec![segment(format!("┌{rule}┐"), Style::Dim)]];
+    for line in text {
+        let line = truncate(&printable(&line), inner);
+        let pad = " ".repeat(inner - width(&line));
+        lines.push(vec![
+            segment("│ ", Style::Dim),
+            segment(format!("{line}{pad}"), Style::Plain),
+            segment(" │", Style::Dim),
+        ]);
+    }
+    lines.push(vec![segment(format!("└{rule}┘"), Style::Dim)]);
+    lines
+}
+
 /// Draws the entries with `├─`, `└─` and `│` lines joining each one to its later siblings.
 fn draw_rows(rows: &[Row]) -> Vec<StyledLine> {
     let mut lines = Vec::new();
@@ -278,8 +362,8 @@ fn share_lines(wanted: &[usize], mut spare: usize) -> Vec<usize> {
     given
 }
 
-/// Fits one job's rows into `room` lines, counting the steps that did not fit.
-fn fit_rows(mut rows: Vec<Row>, room: usize) -> Vec<StyledLine> {
+/// Fits one job's rows into `room` lines, counting the entries that did not fit.
+fn fit_rows(mut rows: Vec<Row>, room: usize, noun: (&str, &str)) -> Vec<StyledLine> {
     if rows.iter().map(Row::height).sum::<usize>() <= room {
         return draw_rows(&rows);
     }
@@ -297,7 +381,7 @@ fn fit_rows(mut rows: Vec<Row>, room: usize) -> Vec<StyledLine> {
         .count();
     let hidden = rows.split_off(shown);
     let steps: usize = hidden.iter().map(|r| r.steps).sum();
-    let noun = if steps == 1 { "step" } else { "steps" };
+    let noun = if steps == 1 { noun.0 } else { noun.1 };
     rows.push(Row {
         depth: hidden.iter().map(|r| r.depth).min().unwrap_or(0),
         entry: vec![segment(format!("… {steps} more {noun}"), Style::Dim)],
@@ -377,6 +461,7 @@ fn liveness_style(liveness: Liveness) -> Style {
 /// The text of the phase column.
 fn phase_label(phase: &Phase) -> String {
     match phase {
+        Phase::Building { program, count: 1 } => format!("building {program}"),
         Phase::Building { program, count } => format!("building {program} ×{count}"),
         Phase::Downloading => "downloading".to_string(),
         Phase::WritingFiles => "writing files".to_string(),
@@ -395,6 +480,25 @@ fn progress_bar(percent: u8) -> String {
     )
 }
 
+/// The narrowest the optional columns may be, so they do not come and go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColumnWidths {
+    pub phase: usize,
+    pub bar: usize,
+}
+
+impl ColumnWidths {
+    /// Widens the columns to hold what these jobs are doing.
+    pub fn grow(&mut self, activity: &[Activity]) {
+        for a in activity {
+            let phase = a.phase.as_ref().map_or(0, |p| width(&phase_label(p)));
+            let bar = a.percent.map_or(0, |p| width(&progress_bar(p)));
+            self.phase = self.phase.max(phase);
+            self.bar = self.bar.max(bar);
+        }
+    }
+}
+
 /// Everything `tw top` draws; the lists after `jobs` follow its order.
 #[derive(Clone, Copy, Default)]
 pub struct TopView<'a> {
@@ -404,6 +508,13 @@ pub struct TopView<'a> {
     pub steps: &'a [JobSteps],
     pub colours: &'a [usize],
     pub error: Option<&'a str>,
+    /// Columns already seen, kept at their width.
+    pub widths: ColumnWidths,
+    /// Which job is picked, if any.
+    pub selected: Option<usize>,
+    pub shown: &'a [Shown],
+    /// The picked job's open details panel.
+    pub panel: Option<&'a Panel>,
 }
 
 /// The header of `tw top` and one row per job, or the empty message.
@@ -414,6 +525,8 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
         activity,
         colours,
         error,
+        widths,
+        selected,
         ..
     } = *view;
     let plain = |line: String| vec![segment(line, Style::Plain)];
@@ -421,7 +534,12 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
         Some(e) => format!("tw top · error: {e} · q to quit"),
         None => {
             let noun = if jobs.len() == 1 { "job" } else { "jobs" };
-            format!("tw top · {} {noun} · q to quit", jobs.len())
+            let keys = if selected.is_some_and(|i| i < jobs.len()) {
+                KEYS
+            } else {
+                "q to quit"
+            };
+            format!("tw top · {} {noun} · {keys}", jobs.len())
         }
     };
     let mut lines = vec![plain(truncate(&header, max))];
@@ -463,8 +581,11 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
     } else {
         0
     };
-    let mut w_phase = phases.iter().map(|p| width(p)).max().unwrap_or(0);
-    let mut w_bar = bars.iter().map(|b| width(b)).max().unwrap_or(0);
+    let mut w_phase = phases
+        .iter()
+        .map(|p| width(p))
+        .fold(widths.phase, usize::max);
+    let mut w_bar = bars.iter().map(|b| width(b)).fold(widths.bar, usize::max);
     let widest = jobs.iter().map(|j| width(&j.title)).max().unwrap_or(0);
     let fixed = |w_trace: usize, w_phase: usize, w_bar: usize| {
         let extra = |w: usize, gap: usize| if w > 0 { w + gap } else { 0 };
@@ -513,40 +634,70 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
         }
         rest.push(segment(format!("{tail}{gap}{}", job.tty), Style::Plain));
         let row = job_row(&job.title, &title, rest, colour_of(colours, i));
-        lines.push(truncate_line(row, max));
+        let mut row = truncate_line(row, max);
+        for s in &mut row {
+            s.selected = selected == Some(i);
+        }
+        lines.push(row);
     }
     lines
 }
 
-/// The lines `tw top` shows: a header, then each job's row and step tree, at most `height`.
+/// The lines `tw top` shows: a header, then each job's row, panel and tree, at most `height`.
 pub fn top_lines(view: &TopView, width: usize, height: usize) -> Vec<StyledLine> {
     let TopView {
         jobs,
         steps,
         colours,
+        selected,
+        shown,
+        panel,
+        error,
         ..
     } = *view;
     let mut text = job_lines(view, width).into_iter();
     let mut lines: Vec<StyledLine> = text.next().into_iter().collect();
-    let rows: Vec<Vec<Row>> = (0..jobs.len())
+    let selected = selected.filter(|&i| error.is_none() && i < jobs.len());
+    // The panel may take all that the header and its job's row leave, ahead of any tree.
+    let panel: Option<(usize, Vec<StyledLine>)> = selected
+        .zip(panel)
+        .map(|(i, p)| (i, panel_lines(p, width, height.saturating_sub(2))));
+    let panel_height = panel.as_ref().map_or(0, |(_, l)| l.len());
+    // Jobs scrolled off the top so the picked job's row and panel are on screen.
+    let first = selected.map_or(0, |i| (i + 2 + panel_height).saturating_sub(height).min(i));
+    let rows: Vec<(Vec<Row>, (&str, &str))> = (0..jobs.len())
         .map(|i| {
-            let mut rows = Vec::new();
-            if let Some(job_steps) = steps.get(i) {
-                tree_rows(&job_nodes(job_steps), 0, colour_of(colours, i), &mut rows);
+            let colour = colour_of(colours, i);
+            let steps_noun = ("step", "steps");
+            match (shown.get(i), steps.get(i)) {
+                (Some(Shown::Tree(tree)), _) => {
+                    (process_rows(tree, colour), ("process", "processes"))
+                }
+                (Some(Shown::Folded), Some(job_steps)) => (folded_rows(job_steps), steps_noun),
+                (_, Some(job_steps)) => {
+                    let mut rows = Vec::new();
+                    tree_rows(&job_nodes(job_steps), 0, colour, &mut rows);
+                    (rows, steps_noun)
+                }
+                (_, None) => (Vec::new(), steps_noun),
             }
-            rows
         })
         .collect();
     let wanted: Vec<usize> = rows
         .iter()
-        .map(|r| r.iter().map(Row::height).sum())
+        .skip(first)
+        .map(|(r, _)| r.iter().map(Row::height).sum())
         .collect();
-    let rooms = share_lines(&wanted, height.saturating_sub(1 + jobs.len()));
-    let mut trees = rows.into_iter().zip(rooms);
-    for line in text {
+    let spare = height.saturating_sub(1 + jobs.len() - first + panel_height);
+    let rooms = share_lines(&wanted, spare);
+    let mut trees = rows.into_iter().enumerate().skip(first).zip(rooms);
+    for line in text.skip(first) {
         lines.push(line);
-        if let Some((rows, room)) = trees.next() {
-            let tree = fit_rows(rows, room);
+        if let Some(((i, (rows, noun)), room)) = trees.next() {
+            if let Some((_, boxed)) = panel.as_ref().filter(|(at, _)| *at == i) {
+                lines.extend(boxed.iter().cloned());
+            }
+            let tree = fit_rows(rows, room, noun);
             lines.extend(tree.into_iter().map(|l| truncate_line(l, width)));
         }
     }
@@ -1072,6 +1223,11 @@ mod tests {
             count: 3,
         };
         assert_eq!(phase_label(&phase), "building cc1 ×3");
+        let one = Phase::Building {
+            program: "cc1".into(),
+            count: 1,
+        };
+        assert_eq!(phase_label(&one), "building cc1");
     }
 
     #[test]
@@ -1096,5 +1252,202 @@ mod tests {
         assert_eq!(style_of(2, "quiet 3s"), Some(Style::Dim));
         assert_eq!(style_of(3, "paused"), Some(Style::Yellow));
         assert_eq!(style_of(4, "—"), Some(Style::Plain));
+    }
+
+    fn panel() -> Panel {
+        Panel {
+            process: "CPU 1% · pid 1".into(),
+            command: Some("make 漢字漢字漢字漢字".into()),
+            body: crate::panel::PanelBody::Computing {
+                cpu_percent: Some(5),
+                threads: None,
+                memory: None,
+                growing: None,
+            },
+        }
+    }
+
+    /// Two jobs with two steps each and the first one's panel open.
+    fn panel_screen(width: usize, height: usize) -> Vec<String> {
+        let jobs = [job("a", 9, 1), job("b", 9, 2)];
+        let steps = [1, 2].map(|_| running(vec![step(1, None, "x", 3), step(2, None, "y", 2)]));
+        let panel = panel();
+        let view = TopView {
+            jobs: &jobs,
+            steps: &steps,
+            selected: Some(0),
+            panel: Some(&panel),
+            ..Default::default()
+        };
+        top_lines(&view, width, height).iter().map(text).collect()
+    }
+
+    #[test]
+    fn the_panel_sits_between_its_row_and_steps() {
+        let lines = panel_screen(30, 40);
+        assert!(lines[1].starts_with('a'));
+        assert_eq!(lines[2], format!("┌{}┐", "─".repeat(28)));
+        assert_eq!(lines[3], "│ Process  CPU 1% · pid 1    │");
+        assert_eq!(lines[4], "│ Command  make 漢字漢字漢…  │");
+        assert_eq!(lines[5], "│ CPU 5%                     │");
+        assert_eq!(lines[6], format!("└{}┘", "─".repeat(28)));
+        assert_eq!(lines[7], "├─ ▸ RUNNING x (0:03)");
+    }
+
+    #[test]
+    fn steps_are_cut_before_the_panel_and_its_box_stays_closed() {
+        // Header, two rows and a five-line panel leave no room for steps.
+        let lines = panel_screen(30, 8);
+        assert_eq!(lines.len(), 8);
+        assert!(lines[6].starts_with('└') && lines[7].starts_with('b'));
+        let short = panel_screen(30, 5);
+        assert_eq!(short.len(), 5);
+        assert!(short[2].starts_with('┌') && short[4].starts_with('└'));
+        // One line cannot hold a box.
+        assert!(panel_screen(30, 3)[2].starts_with('b'));
+        for w in 0..30 {
+            for h in 0..12 {
+                let lines = panel_screen(w, h);
+                assert!(lines.len() <= h);
+                assert!(lines.iter().all(|l| crate::format::width(l) <= w));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_panel_takes_nine_lines() {
+        let mut long = panel();
+        long.body = crate::panel::PanelBody::Downloading {
+            peers: (0..5)
+                .map(|i| format!("10.0.0.{i}:80 established"))
+                .collect(),
+            total: 5,
+        };
+        let mut many = long.clone();
+        many.body = crate::panel::PanelBody::Building {
+            children: (0..8).map(|i| format!("compiler{i} 99%")).collect(),
+            finished: vec!["cc ×2".into()],
+        };
+        assert_eq!(panel_lines(&many, 30, 40).len(), PANEL_LINES);
+        assert_eq!(panel_lines(&long, 30, 40).len(), PANEL_LINES);
+    }
+
+    #[test]
+    fn the_selected_row_is_marked_and_the_header_lists_keys() {
+        let jobs = [job("a", 9, 1), job("b", 9, 2)];
+        let view = TopView {
+            jobs: &jobs,
+            selected: Some(1),
+            ..Default::default()
+        };
+        let lines = top_lines(&view, 80, 10);
+        assert_eq!(text(&lines[0]), format!("tw top · 2 jobs · {KEYS}"));
+        assert!(lines[1].iter().all(|s| !s.selected));
+        assert!(lines[2]
+            .iter()
+            .all(|s| s.selected && s.style != Style::Reverse));
+    }
+
+    #[test]
+    fn the_list_scrolls_to_keep_the_selected_row() {
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let jobs = names.map(|n| job(n, 9, 1));
+        let steps = names.map(|_| running(vec![step(1, None, "x", 3)]));
+        let panel = panel();
+        let screen = |selected, panel, height| -> Vec<String> {
+            let view = TopView {
+                jobs: &jobs,
+                steps: &steps,
+                selected: Some(selected),
+                panel,
+                ..Default::default()
+            };
+            top_lines(&view, 30, height).iter().map(text).collect()
+        };
+        let firsts = |lines: Vec<String>| -> Vec<char> {
+            let rows = lines.iter().skip(1);
+            rows.map(|l| l.chars().next().unwrap()).collect()
+        };
+        assert_eq!(firsts(screen(0, None, 4)), ['a', 'b', 'c']);
+        assert_eq!(firsts(screen(5, None, 4)), ['d', 'e', 'f']);
+        // The panel scrolls the list up as far as it needs, never past its own row.
+        let open = screen(5, Some(&panel), 8);
+        assert_eq!(firsts(open), ['e', 'f', '┌', '│', '│', '│', '└']);
+        for (selected, name) in names.iter().enumerate() {
+            for height in 2..20 {
+                for panel in [None, Some(&panel)] {
+                    let lines = screen(selected, panel, height);
+                    assert!(lines.len() <= height);
+                    assert!(lines.iter().any(|l| l.starts_with(name)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folded_steps_take_one_line() {
+        let jobs = [job("make", 9, 1)];
+        let steps = [JobSteps {
+            running: vec![step(1, None, "x", 3), step(2, Some(1), "y", 2)],
+            finished: vec![finished("w", 3, 1)],
+        }];
+        let view = TopView {
+            jobs: &jobs,
+            steps: &steps,
+            shown: &[Shown::Folded],
+            ..Default::default()
+        };
+        let lines: Vec<String> = top_lines(&view, 80, 10).iter().map(text).collect();
+        assert_eq!(lines[2..], ["└─ ▸ 5 steps (2 running)"]);
+    }
+
+    #[test]
+    fn the_raw_tree_names_processes_and_pids() {
+        let jobs = [job("make", 9, 1)];
+        let process = |depth, name: &str, pid| TreeProcess {
+            depth,
+            name: name.into(),
+            pid,
+        };
+        let shown = [Shown::Tree(vec![
+            process(0, "make", 1),
+            process(1, "sh", 2),
+            process(2, "cc1", 3),
+            process(1, "ld", 4),
+        ])];
+        let screen = |height| -> Vec<String> {
+            let view = TopView {
+                jobs: &jobs,
+                shown: &shown,
+                ..Default::default()
+            };
+            top_lines(&view, 80, height).iter().map(text).collect()
+        };
+        assert_eq!(
+            screen(10)[2..],
+            [
+                "└─ make (1)",
+                "   ├─ sh (2)",
+                "   │  └─ cc1 (3)",
+                "   └─ ld (4)",
+            ]
+        );
+        assert_eq!(screen(4)[3], "   └─ … 3 more processes");
+    }
+
+    #[test]
+    fn seen_columns_keep_their_width() {
+        let mut widths = ColumnWidths::default();
+        widths.grow(&[activity("▁", Some(Phase::WritingFiles), Some(5))]);
+        widths.grow(&[activity("▁", Some(Phase::Computing), None)]);
+        assert_eq!(widths, ColumnWidths { phase: 13, bar: 14 });
+        let jobs = [job("a", 9, 1)];
+        let view = TopView {
+            jobs: &jobs,
+            widths,
+            ..Default::default()
+        };
+        let row = text(&top_lines(&view, 80, 10)[1]);
+        assert_eq!(row, format!("a  0:09  —{}ttys003", " ".repeat(33)));
     }
 }

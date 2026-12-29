@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -9,8 +9,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use tw_core::{
-    Activity, ActivityTracker, Job, JobSteps, Liveness, StepTracker, Style, StyledLine, TopView,
-    Tracker,
+    Activity, ActivityTracker, ColumnWidths, Job, JobKey, JobSteps, Liveness, Panel, PanelTracker,
+    Shown, Snapshot, StepTracker, Style, StyledLine, TopView, Tracker,
 };
 
 const TICK: Duration = Duration::from_secs(1);
@@ -58,6 +58,103 @@ impl Colours {
     }
 }
 
+/// What the user has picked and opened with the keyboard.
+#[derive(Default)]
+struct Picker {
+    /// The picked job and where it was in the list.
+    selected: Option<(JobKey, usize)>,
+    panel: bool,
+    folded: HashSet<JobKey>,
+    raw: HashSet<JobKey>,
+}
+
+/// Adds the key to the set, or takes it out if it was there.
+fn toggle(set: &mut HashSet<JobKey>, key: JobKey) {
+    if !set.remove(&key) {
+        set.insert(key);
+    }
+}
+
+impl Picker {
+    /// Applies one key press; only the arrows do anything before a job is picked.
+    fn press(&mut self, key: &KeyEvent, jobs: &[Job]) {
+        if key.kind == KeyEventKind::Release || key.modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => self.step(jobs, false),
+            KeyCode::Down | KeyCode::Char('j') => self.step(jobs, true),
+            code => {
+                let Some((job, _)) = self.selected else {
+                    return;
+                };
+                match code {
+                    KeyCode::Enter => self.panel = !self.panel,
+                    KeyCode::Char(' ') => toggle(&mut self.folded, job),
+                    KeyCode::Char('t') => toggle(&mut self.raw, job),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Moves the pick one row; the first move picks the top or bottom job.
+    fn step(&mut self, jobs: &[Job], down: bool) {
+        let Some(last) = jobs.len().checked_sub(1) else {
+            return;
+        };
+        let at = match self.index() {
+            Some(at) if down => (at + 1).min(last),
+            Some(at) => at.saturating_sub(1),
+            None if down => 0,
+            None => last,
+        };
+        self.selected = Some((jobs[at].key, at));
+    }
+
+    /// Stays on the picked job in a new list, or moves to the nearest one if it ended.
+    fn follow(&mut self, jobs: &[Job]) {
+        let listed: HashSet<JobKey> = jobs.iter().map(|j| j.key).collect();
+        self.folded.retain(|k| listed.contains(k));
+        self.raw.retain(|k| listed.contains(k));
+        let Some((key, was)) = self.selected else {
+            return;
+        };
+        let found = jobs.iter().position(|j| j.key == key);
+        self.selected = found
+            .or_else(|| jobs.len().checked_sub(1).map(|last| was.min(last)))
+            .map(|at| (jobs[at].key, at));
+        if self.selected.is_none() {
+            self.panel = false;
+        }
+    }
+
+    /// Where the picked job is in the list.
+    fn index(&self) -> Option<usize> {
+        self.selected.map(|(_, at)| at)
+    }
+
+    /// The job whose panel is open.
+    fn panel_job(&self) -> Option<JobKey> {
+        self.selected.filter(|_| self.panel).map(|(key, _)| key)
+    }
+
+    /// How each job's processes are to be listed.
+    fn shown(&self, snapshot: &Snapshot, jobs: &[Job]) -> Vec<Shown> {
+        jobs.iter()
+            .map(|job| {
+                if self.raw.contains(&job.key) {
+                    Shown::Tree(tw_core::process_tree(snapshot, job))
+                } else if self.folded.contains(&job.key) {
+                    Shown::Folded
+                } else {
+                    Shown::Steps
+                }
+            })
+            .collect()
+    }
+}
+
 /// Runs the live view until the user quits.
 pub fn run() -> ExitCode {
     if !io::stdout().is_terminal() {
@@ -100,22 +197,31 @@ fn is_quit(key: &KeyEvent) -> bool {
 
 /// Redraws on every tick, resize and key until a quit key arrives.
 fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+    let mut snapshot = Snapshot::default();
     let mut jobs: Vec<Job> = Vec::new();
     let mut liveness: Vec<Liveness> = Vec::new();
     let mut tracker = Tracker::default();
     let mut activity: Vec<Activity> = Vec::new();
     let mut activity_tracker = ActivityTracker::default();
+    let mut widths = ColumnWidths::default();
     let mut steps: Vec<JobSteps> = Vec::new();
     let mut step_tracker = StepTracker::default();
     let mut palette = Colours::default();
     let mut colours: Vec<usize> = Vec::new();
+    let mut picker = Picker::default();
+    let mut panel_tracker = PanelTracker::default();
+    let mut panel: Option<Panel> = None;
+    // The job the panel was last read for.
+    let mut panel_of: Option<JobKey> = None;
     let started = Instant::now();
     let mut error: Option<String> = None;
     let mut next_tick = Instant::now();
     loop {
+        let mut ticked = false;
         if Instant::now() >= next_tick {
             match crate::current_jobs() {
-                Ok((j, snapshot)) => {
+                Ok((j, read)) => {
+                    snapshot = read;
                     let now_secs = snapshot.now_secs;
                     liveness = tracker.tick(started.elapsed(), now_secs, &j, tw_platform::usage);
                     let name_of = |pid| {
@@ -124,16 +230,34 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
                     };
                     let open_of = tw_platform::open_files;
                     activity = activity_tracker.tick(&tracker, &j, &liveness, open_of, name_of);
+                    widths.grow(&activity);
                     let running = tw_core::build_steps(&snapshot, &j);
                     steps = step_tracker.tick(&snapshot, &j, running);
                     colours = palette.assign(started.elapsed(), &j);
                     jobs = j;
+                    picker.follow(&jobs);
                     error = None;
+                    ticked = true;
                 }
                 Err(e) => error = Some(e.to_string()),
             }
             next_tick = Instant::now() + TICK;
         }
+        // The panel's extra data is read only while it is open: each tick, and when it moves.
+        let wanted = picker.panel_job();
+        if wanted.is_none() {
+            panel_tracker = PanelTracker::default();
+            panel = None;
+        } else if error.is_none() && (ticked || wanted != panel_of) {
+            panel = picker.index().map(|i| {
+                let phase = activity.get(i).and_then(|a| a.phase.as_ref());
+                let finished = steps.get(i).map_or(&[][..], |s| &s.finished);
+                let details_of = tw_platform::details;
+                panel_tracker.read(&tracker, &jobs[i], phase, finished, &snapshot, details_of)
+            });
+        }
+        panel_of = wanted;
+        let shown = picker.shown(&snapshot, &jobs);
         let view = TopView {
             jobs: &jobs,
             liveness: &liveness,
@@ -141,6 +265,10 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             steps: &steps,
             colours: &colours,
             error: error.as_deref(),
+            widths,
+            selected: picker.index(),
+            shown: &shown,
+            panel: panel.as_ref(),
         };
         terminal.draw(|frame| draw(frame, &view))?;
         let wait = next_tick.saturating_duration_since(Instant::now());
@@ -149,6 +277,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
                 if is_quit(&key) {
                     return Ok(());
                 }
+                picker.press(&key, &jobs);
             }
         }
     }
@@ -172,6 +301,14 @@ fn to_line(line: StyledLine) -> Line<'static> {
                 Style::Reverse => {
                     SpanStyle::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
                 }
+            };
+            let style = if segment.selected {
+                // Dim and bold cancel out on most terminals, so the row is not dimmed.
+                style
+                    .remove_modifier(Modifier::DIM)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                style
             };
             Span::styled(segment.text, style)
         })
@@ -253,18 +390,22 @@ mod tests {
             tw_core::Segment {
                 text: "a".into(),
                 style: Style::Reverse,
+                selected: false,
             },
             tw_core::Segment {
                 text: "b".into(),
                 style: Style::Dim,
+                selected: false,
             },
             tw_core::Segment {
                 text: "c".into(),
                 style: Style::Title(0),
+                selected: false,
             },
             tw_core::Segment {
                 text: "d".into(),
                 style: Style::Name(1),
+                selected: false,
             },
         ]);
         let reverse = line.spans[0].style.add_modifier;
@@ -339,5 +480,97 @@ mod tests {
         // With one job of colour 2 gone, a new title takes it.
         let fewer = ["a", "b", "d", "e", "f", "g", "h", "i"];
         assert_eq!(colours_at(&mut colours, 2, &fewer)[7], 2);
+    }
+
+    fn keyed(pgid: i32) -> Job {
+        let mut job = job("make", 9);
+        job.key = JobKey { tty_dev: 7, pgid };
+        job
+    }
+
+    fn press(picker: &mut Picker, code: KeyCode, jobs: &[Job]) {
+        picker.press(&KeyEvent::new(code, KeyModifiers::NONE), jobs);
+    }
+
+    #[test]
+    fn nothing_happens_before_a_job_is_picked() {
+        let jobs = [keyed(1), keyed(2)];
+        let mut picker = Picker::default();
+        for code in [KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('t')] {
+            press(&mut picker, code, &jobs);
+        }
+        assert!(!picker.panel && picker.folded.is_empty() && picker.raw.is_empty());
+        press(&mut picker, KeyCode::Down, &[]);
+        assert_eq!(picker.index(), None);
+    }
+
+    #[test]
+    fn arrows_and_letters_move_and_stop_at_the_ends() {
+        let jobs = [keyed(1), keyed(2), keyed(3)];
+        let mut picker = Picker::default();
+        press(&mut picker, KeyCode::Up, &jobs);
+        assert_eq!(picker.index(), Some(2));
+        let mut picker = Picker::default();
+        for (code, at) in [
+            (KeyCode::Down, 0),
+            (KeyCode::Up, 0),
+            (KeyCode::Char('j'), 1),
+            (KeyCode::Down, 2),
+            (KeyCode::Down, 2),
+            (KeyCode::Char('k'), 1),
+        ] {
+            press(&mut picker, code, &jobs);
+            assert_eq!(picker.index(), Some(at));
+        }
+    }
+
+    #[test]
+    fn the_pick_follows_its_job_or_moves_to_the_nearest() {
+        let mut picker = Picker::default();
+        let jobs = [keyed(1), keyed(2), keyed(3)];
+        press(&mut picker, KeyCode::Down, &jobs);
+        press(&mut picker, KeyCode::Down, &jobs);
+        picker.follow(&[keyed(2), keyed(3)]);
+        assert_eq!(picker.selected, Some((keyed(2).key, 0)));
+        picker.follow(&[keyed(1), keyed(3), keyed(4)]);
+        assert_eq!(picker.selected, Some((keyed(1).key, 0)));
+        press(&mut picker, KeyCode::Up, &[keyed(1), keyed(3)]);
+        press(&mut picker, KeyCode::Down, &[keyed(1), keyed(3)]);
+        picker.follow(&[keyed(1)]);
+        assert_eq!(picker.selected, Some((keyed(1).key, 0)));
+        press(&mut picker, KeyCode::Enter, &[keyed(1)]);
+        picker.follow(&[]);
+        assert_eq!((picker.selected, picker.panel_job()), (None, None));
+    }
+
+    #[test]
+    fn enter_space_and_t_toggle_for_the_picked_job() {
+        let jobs = [keyed(1), keyed(2)];
+        let mut picker = Picker::default();
+        press(&mut picker, KeyCode::Down, &jobs);
+        press(&mut picker, KeyCode::Enter, &jobs);
+        assert_eq!(picker.panel_job(), Some(jobs[0].key));
+        press(&mut picker, KeyCode::Char(' '), &jobs);
+        press(&mut picker, KeyCode::Down, &jobs);
+        press(&mut picker, KeyCode::Char('t'), &jobs);
+        // The panel moves with the pick; folding and the tree stay with their jobs.
+        assert_eq!(picker.panel_job(), Some(jobs[1].key));
+        let shown = picker.shown(&Snapshot::default(), &jobs);
+        assert_eq!(shown, [Shown::Folded, Shown::Tree(Vec::new())]);
+        press(&mut picker, KeyCode::Char('t'), &jobs);
+        press(&mut picker, KeyCode::Enter, &jobs);
+        assert_eq!(picker.panel_job(), None);
+        assert_eq!(picker.shown(&Snapshot::default(), &jobs)[1], Shown::Steps);
+    }
+
+    #[test]
+    fn the_selected_row_is_bold_and_underlined() {
+        let line = to_line(vec![tw_core::Segment {
+            text: "quiet 3s".into(),
+            style: Style::Dim,
+            selected: true,
+        }]);
+        let style = line.spans[0].style;
+        assert_eq!(style.add_modifier, Modifier::BOLD | Modifier::UNDERLINED);
     }
 }

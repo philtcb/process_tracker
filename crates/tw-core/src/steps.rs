@@ -180,6 +180,49 @@ pub fn build_steps(snapshot: &Snapshot, jobs: &[Job]) -> Vec<Vec<Step>> {
         .collect()
 }
 
+/// One process of a job in its raw tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeProcess {
+    /// How many of the job's processes are above it.
+    pub depth: usize,
+    /// The kernel's name for it, never its arguments.
+    pub name: String,
+    pub pid: i32,
+}
+
+/// Every process of a job, each followed by its children, oldest first.
+pub fn process_tree(snapshot: &Snapshot, job: &Job) -> Vec<TreeProcess> {
+    let inside: HashSet<i32> = job.members.iter().map(|m| m.pid).collect();
+    let mut procs: Vec<&ProcRecord> = snapshot
+        .procs
+        .iter()
+        .filter(|p| inside.contains(&p.pid))
+        .collect();
+    procs.sort_by_key(|p| (p.start_secs, p.pid));
+    let mut children: HashMap<i32, Vec<&ProcRecord>> = HashMap::new();
+    let mut stack: Vec<(usize, &ProcRecord)> = Vec::new();
+    for &p in &procs {
+        if p.ppid != p.pid && inside.contains(&p.ppid) {
+            children.entry(p.ppid).or_default().push(p);
+        } else {
+            stack.push((0, p));
+        }
+    }
+    stack.reverse();
+    let mut tree = Vec::new();
+    while let Some((depth, p)) = stack.pop() {
+        tree.push(TreeProcess {
+            depth,
+            name: p.comm.clone(),
+            pid: p.pid,
+        });
+        // Taken out, so a loop of parents cannot repeat.
+        let below = children.remove(&p.pid).unwrap_or_default();
+        stack.extend(below.into_iter().rev().map(|c| (depth + 1, c)));
+    }
+    tree
+}
+
 /// A process identity that a reused pid does not share.
 type ProcId = (i32, i64);
 
