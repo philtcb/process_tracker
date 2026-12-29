@@ -75,7 +75,7 @@ A job is listed once the current time minus its captain's start time is at least
 
 - Each tick reads the processes, picks jobs and updates liveness. The next tick is set 1 second after that work finishes (`tw/src/top.rs:12`, `:65-78`).
 - Between ticks it waits for input. A key press or other terminal event wakes it and it redraws. `q`, Esc or Ctrl-C quits (`top.rs:44-52`, `:79-87`).
-- If a read fails, the error goes in the header and the previous rows stay up (`top.rs:66-76`, `tw-core/src/view.rs:40-46`).
+- If a read fails, the error goes in the header and the rows are cleared until the next good read (`top.rs:120-122`, `tw-core/src/view.rs:365-368`).
 - Narrow windows shorten the title first, then cut the row if needed (`view.rs:66-80`). Rows that don't fit the height are left off (`top.rs:114-128`).
 
 ## 8. Working, quiet or paused

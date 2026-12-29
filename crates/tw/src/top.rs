@@ -260,6 +260,19 @@ mod tests {
     }
 
     #[test]
+    fn wide_titles_line_up_on_the_terminal() {
+        let jobs = [job("漢字 👨‍👩‍👧", 7), job("abc", 754)];
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        terminal
+            .draw(|f| draw(f, &jobs, &[], &[], &[], None))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let tty_column = |y| (0..40).find(|&x| buffer[(x, y)].symbol() == "y");
+        assert!(tty_column(1).is_some());
+        assert_eq!(tty_column(1), tty_column(2));
+    }
+
+    #[test]
     fn narrow_window_does_not_panic() {
         for w in 1..12 {
             screen(w, 3, &[job("npm install · web-app", 7)]);

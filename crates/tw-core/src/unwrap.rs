@@ -200,12 +200,47 @@ struct Rules {
     bunches: bool,
     /// Letters whose value is the rest of the bunch, as in `-MDBI`.
     attached_letters: &'static str,
+    /// Letters that run inline code even inside a bunch, as in `-ne`.
+    one_liner_letters: &'static str,
+    /// Reads the letters whose joined value is optional, such as Perl's `-l`.
+    optional_value: OptionalValue,
+}
+
+/// Given a letter and what follows it: None if its value is not optional, else where the bunch resumes.
+type OptionalValue = for<'a> fn(char, &'a str) -> Option<Option<&'a str>>;
+
+const NO_OPTIONAL_VALUE: OptionalValue = |_, _| None;
+
+/// Perl's `-l` and `-0` take digits, and `-d` takes `t` or a `:` or `=` value.
+fn perl_optional_value(letter: char, rest: &str) -> Option<Option<&str>> {
+    match letter {
+        'l' | '0' => Some(Some(rest.trim_start_matches(|d: char| d.is_ascii_digit()))),
+        'd' if rest.starts_with([':', '=']) => Some(None),
+        'd' => Some(Some(rest.strip_prefix('t').unwrap_or(rest))),
+        _ => None,
+    }
+}
+
+/// Ruby's `-W` takes digits or a `:` category, and `-K` takes one character.
+fn ruby_optional_value(letter: char, rest: &str) -> Option<Option<&str>> {
+    match letter {
+        'W' if rest.starts_with(':') => Some(None),
+        'W' => Some(Some(rest.trim_start_matches(|d: char| d.is_ascii_digit()))),
+        'K' => {
+            let mut letters = rest.chars();
+            letters.next();
+            Some(Some(letters.as_str()))
+        }
+        _ => None,
+    }
 }
 
 enum Scan<'a> {
     OneLiner,
     /// Script followed by the arguments after the target flag, for `-m`.
     Target(&'a [String]),
+    /// A module written into the flag, as in `-mpytest`, and the arguments after it.
+    Module(&'a str, &'a [String]),
     /// The script followed by its arguments.
     Script(&'a [String]),
     Nothing,
@@ -219,6 +254,8 @@ const PYTHON_RULES: Rules = Rules {
     value_flags: &["-W", "-X", "-Q", "--check-hash-based-pycs"],
     bunches: true,
     attached_letters: "",
+    one_liner_letters: "c",
+    optional_value: NO_OPTIONAL_VALUE,
 };
 /// Node's value-taking flags, followed by any that a tool built on node adds.
 macro_rules! node_value_flags {
@@ -248,20 +285,25 @@ macro_rules! node_value_flags {
         ]
     };
 }
-const NODE_ONE_LINER: fn(&str) -> bool = |a| matches!(a, "-e" | "-p" | "--eval" | "--print");
+const NODE_ONE_LINER: fn(&str) -> bool =
+    |a| matches!(a, "-e" | "-p" | "-pe" | "--eval" | "--print");
 const NODE_RULES: Rules = Rules {
     one_liner: NODE_ONE_LINER,
     target_flag: None,
     value_flags: node_value_flags!(),
     bunches: false,
     attached_letters: "",
+    one_liner_letters: "",
+    optional_value: NO_OPTIONAL_VALUE,
 };
 const RUBY_RULES: Rules = Rules {
     one_liner: |a| a == "-e",
     target_flag: None,
-    value_flags: &["-I", "-r", "-C"],
+    value_flags: &["-I", "-r", "-C", "-E"],
     bunches: true,
-    attached_letters: "",
+    attached_letters: "FiTx",
+    one_liner_letters: "e",
+    optional_value: ruby_optional_value,
 };
 const PERL_RULES: Rules = Rules {
     one_liner: |a| matches!(a, "-e" | "-E"),
@@ -269,6 +311,8 @@ const PERL_RULES: Rules = Rules {
     value_flags: &["-I"],
     bunches: true,
     attached_letters: "MmCxdDl0iF",
+    one_liner_letters: "eE",
+    optional_value: perl_optional_value,
 };
 const SHELL_RULES: Rules = Rules {
     one_liner: |a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'),
@@ -276,6 +320,8 @@ const SHELL_RULES: Rules = Rules {
     value_flags: &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
     bunches: true,
     attached_letters: "",
+    one_liner_letters: "",
+    optional_value: NO_OPTIONAL_VALUE,
 };
 const PLAIN_RULES: Rules = Rules {
     one_liner: NO_ONE_LINER,
@@ -283,6 +329,8 @@ const PLAIN_RULES: Rules = Rules {
     value_flags: &[],
     bunches: false,
     attached_letters: "",
+    one_liner_letters: "",
+    optional_value: NO_OPTIONAL_VALUE,
 };
 const TSX_RULES: Rules = Rules {
     one_liner: NODE_ONE_LINER,
@@ -290,6 +338,8 @@ const TSX_RULES: Rules = Rules {
     value_flags: node_value_flags!("--tsconfig", "--ignore", "--include", "--exclude"),
     bunches: false,
     attached_letters: "",
+    one_liner_letters: "",
+    optional_value: NO_OPTIONAL_VALUE,
 };
 const JAVA_RULES: Rules = Rules {
     one_liner: NO_ONE_LINER,
@@ -306,7 +356,60 @@ const JAVA_RULES: Rules = Rules {
     ],
     bunches: false,
     attached_letters: "",
+    one_liner_letters: "",
+    optional_value: NO_OPTIONAL_VALUE,
 };
+
+/// What a bunch of short flags turns out to run.
+enum Bunch<'a> {
+    OneLiner,
+    Module(&'a str),
+    /// The bunch ends on a flag whose value is the next argument.
+    TakesNext,
+    Other,
+}
+
+/// Reads bunched short flags up to the first letter that runs code or takes a value.
+fn read_bunch<'a>(arg: &'a str, rules: &Rules) -> Bunch<'a> {
+    if !rules.bunches {
+        return Bunch::Other;
+    }
+    if rules.one_liner_letters.is_empty() {
+        return match bunch_takes_next(arg, rules.value_flags) {
+            true => Bunch::TakesNext,
+            false => Bunch::Other,
+        };
+    }
+    let Some(mut letters) = arg.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+        return Bunch::Other;
+    };
+    let is_flag = |flag: &str, c: char| flag.strip_prefix('-').is_some_and(|f| f.chars().eq([c]));
+    while let Some(c) = letters.chars().next() {
+        letters = &letters[c.len_utf8()..];
+        if rules.one_liner_letters.contains(c) {
+            return Bunch::OneLiner;
+        }
+        if let Some(resume) = (rules.optional_value)(c, letters) {
+            match resume {
+                Some(rest) => letters = rest,
+                None => break,
+            }
+        } else if rules.target_flag.is_some_and(|f| is_flag(f, c)) {
+            return match letters {
+                "" => Bunch::Other,
+                module => Bunch::Module(module),
+            };
+        } else if rules.value_flags.iter().any(|f| is_flag(f, c)) {
+            return match letters {
+                "" => Bunch::TakesNext,
+                _ => Bunch::Other,
+            };
+        } else if rules.attached_letters.contains(c) {
+            break;
+        }
+    }
+    Bunch::Other
+}
 
 /// Finds the script, module or one-liner in an interpreter's arguments.
 fn scan<'a>(rest: &'a [String], rules: &Rules) -> Scan<'a> {
@@ -331,11 +434,14 @@ fn scan<'a>(rest: &'a [String], rules: &Rules) -> Scan<'a> {
         if a == "-" {
             return Scan::Nothing;
         }
+        let bunch_takes_next = match read_bunch(a, rules) {
+            Bunch::OneLiner => return Scan::OneLiner,
+            Bunch::Module(module) => return Scan::Module(module, &rest[i + 1..]),
+            Bunch::TakesNext => true,
+            Bunch::Other => false,
+        };
         if (a.starts_with('-') || a.starts_with('+')) && a.len() > 1 {
-            let takes_next = rules.value_flags.contains(&a)
-                || (rules.bunches
-                    && !a[1..].contains(|c| rules.attached_letters.contains(c))
-                    && bunch_takes_next(a, rules.value_flags));
+            let takes_next = rules.value_flags.contains(&a) || bunch_takes_next;
             i += if takes_next { 2 } else { 1 };
             continue;
         }
@@ -364,6 +470,11 @@ fn classify(args: &[String]) -> Command {
         Scan::OneLiner => Command::OneLiner(label),
         Scan::Target(t) if module => unwrap(t),
         Scan::Target(t) | Scan::Script(t) => script_command(t),
+        Scan::Module(name, after) => {
+            let mut argv = vec![name.to_string()];
+            argv.extend_from_slice(after);
+            unwrap(&argv)
+        }
         Scan::Nothing => Command::Repl,
     };
     match name.as_str() {
@@ -620,6 +731,21 @@ mod tests {
     }
 
     #[test]
+    fn ruby_encoding_flag_is_not_a_one_liner() {
+        for line in [
+            "ruby -Eutf-8 x.rb",
+            "ruby -E utf-8 x.rb",
+            "ruby -wE utf-8 x.rb",
+        ] {
+            assert_eq!(unwrap(&argv(line)), script("x.rb"), "{line}");
+        }
+        assert_eq!(
+            unwrap(&argv("ruby -ne code")),
+            Command::OneLiner("Ruby one-liner".into())
+        );
+    }
+
+    #[test]
     fn perl_bunched_c_and_m_take_no_word() {
         for line in [
             "perl -wC x.pl",
@@ -662,6 +788,53 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn bunched_one_liner_flags_are_one_liners() {
+        for (line, name) in [
+            ("perl -lne code f", "Perl"),
+            ("perl -nle code", "Perl"),
+            ("perl -lane code", "Perl"),
+            ("perl -wle code", "Perl"),
+            ("perl -de 0", "Perl"),
+            ("perl -i.bak -pe code", "Perl"),
+            ("perl -l040 -0777 -dte code", "Perl"),
+            ("ruby -ne code", "Ruby"),
+            ("ruby -We code", "Ruby"),
+            ("ruby -W0e code", "Ruby"),
+            ("ruby -Kue code", "Ruby"),
+            ("node -pe code", "Node"),
+            ("python3 -uc code", "Python"),
+        ] {
+            assert_eq!(
+                unwrap(&argv(line)),
+                Command::OneLiner(format!("{name} one-liner")),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn letters_inside_a_flags_value_are_not_one_liners() {
+        for (line, name) in [
+            ("python3 -Xtracemalloc x.py", "x.py"),
+            ("python3 -Wignore::ResourceWarning x.py", "x.py"),
+            ("python3 --check-hash-based-pycs always x.py", "x.py"),
+            ("ruby -rnet/http x.rb", "x.rb"),
+            ("ruby -W:no-experimental x.rb", "x.rb"),
+            ("ruby -Wr json x.rb", "x.rb"),
+            ("perl -lI lib x.pl", "x.pl"),
+            ("perl -I/home/u/lib x.pl", "x.pl"),
+            ("perl -MPOSIX x.pl", "x.pl"),
+            ("perl -d:Peek x.pl", "x.pl"),
+        ] {
+            assert_eq!(unwrap(&argv(line)), script(name), "{line}");
+        }
+        assert_eq!(
+            unwrap(&argv("python3 -mcProfile x.py")),
+            plain("cProfile", "x.py")
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::format::{format_duration, format_elapsed, format_quiet};
+use crate::format::{fitting, format_duration, format_elapsed, format_quiet, width};
 use crate::select::Job;
 use crate::steps::{JobSteps, Step};
 use crate::tracker::Liveness;
@@ -42,19 +42,14 @@ fn segment(text: impl Into<String>, style: Style) -> Segment {
     }
 }
 
-/// Cuts text to `width` characters, ending in `…` when something was removed.
-fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+/// Cuts text to `max` columns, ending in `…` when something was removed.
+fn truncate(text: &str, max: usize) -> String {
+    if width(text) <= max {
         return text.to_string();
     }
-    match width {
+    match max {
         0 => String::new(),
-        1 => "…".to_string(),
-        _ => {
-            let mut cut: String = text.chars().take(width - 1).collect();
-            cut.push('…');
-            cut
-        }
+        _ => format!("{}…", fitting(text, max - 1)),
     }
 }
 
@@ -80,10 +75,19 @@ struct Node {
     children: Vec<Node>,
 }
 
-/// One tree entry drawn as lines, which are kept or cut together.
+/// One tree entry before its connectors are drawn; its lines are kept or cut together.
 struct Row {
-    lines: Vec<StyledLine>,
+    depth: usize,
+    entry: Vec<Segment>,
+    folder: Option<String>,
     steps: usize,
+}
+
+impl Row {
+    /// How many screen lines the entry takes.
+    fn height(&self) -> usize {
+        1 + usize::from(self.folder.is_some())
+    }
 }
 
 /// A step's title in its job's colour, with the leading folders of any path dimmed.
@@ -197,42 +201,60 @@ fn job_nodes(steps: &JobSteps) -> Vec<Node> {
     nodes
 }
 
-/// Draws a tree with `├─` and `└─` lines, one row per entry.
-fn tree_rows(nodes: &[Node], indent: &str, colour: usize, rows: &mut Vec<Row>) {
-    for (i, node) in nodes.iter().enumerate() {
-        let last = i + 1 == nodes.len();
-        let branch = if last { "└─ " } else { "├─ " };
-        let mut line = vec![segment(format!("{indent}{branch}"), Style::Plain)];
+/// Lists a tree's entries top to bottom, each with how deep it sits.
+fn tree_rows(nodes: &[Node], depth: usize, colour: usize, rows: &mut Vec<Row>) {
+    for node in nodes {
+        let mut entry = Vec::new();
         match node.done {
             Some(done) => {
                 let badge = if done { "✓ DONE" } else { "▸ RUNNING" };
-                line.push(segment(badge, Style::Reverse));
-                line.push(segment(" ", Style::Plain));
-                line.extend(title_segments(&node.title, colour));
-                line.push(segment(" ", Style::Plain));
-                line.push(segment(format!("({})", node.time), Style::Dim));
+                entry.push(segment(badge, Style::Reverse));
+                entry.push(segment(" ", Style::Plain));
+                entry.extend(title_segments(&node.title, colour));
+                entry.push(segment(" ", Style::Plain));
+                entry.push(segment(format!("({})", node.time), Style::Dim));
             }
-            None => line.push(segment(node.title.clone(), Style::Dim)),
+            None => entry.push(segment(node.title.clone(), Style::Dim)),
         }
-        let inner = format!("{indent}{}", if last { "   " } else { "│  " });
-        let mut lines = vec![line];
-        if let Some(folder) = &node.folder {
-            let link = if node.children.is_empty() {
-                ""
-            } else {
-                "│  "
-            };
+        rows.push(Row {
+            depth,
+            entry,
+            folder: node.folder.clone(),
+            steps: node.count,
+        });
+        tree_rows(&node.children, depth + 1, colour, rows);
+    }
+}
+
+/// Draws the entries with `├─`, `└─` and `│` lines joining each one to its later siblings.
+fn draw_rows(rows: &[Row]) -> Vec<StyledLine> {
+    let mut lines = Vec::new();
+    // For each depth down to the current one, whether a sibling still follows.
+    let mut open: Vec<bool> = Vec::new();
+    let bar = |more: &bool| if *more { "│  " } else { "   " };
+    for (i, row) in rows.iter().enumerate() {
+        let later = &rows[i + 1..];
+        let more = later
+            .iter()
+            .take_while(|r| r.depth >= row.depth)
+            .any(|r| r.depth == row.depth);
+        open.truncate(row.depth);
+        let indent: String = open.iter().map(bar).collect();
+        open.push(more);
+        let branch = if more { "├─ " } else { "└─ " };
+        let mut line = vec![segment(format!("{indent}{branch}"), Style::Plain)];
+        line.extend(row.entry.iter().cloned());
+        lines.push(line);
+        if let Some(folder) = &row.folder {
+            let has_children = later.first().is_some_and(|r| r.depth > row.depth);
+            let link = if has_children { "│  " } else { "" };
             lines.push(vec![
-                segment(format!("{inner}{link}"), Style::Plain),
+                segment(format!("{indent}{}{link}", bar(&more)), Style::Plain),
                 segment(folder.clone(), Style::Dim),
             ]);
         }
-        rows.push(Row {
-            lines,
-            steps: node.count,
-        });
-        tree_rows(&node.children, &inner, colour, rows);
     }
+    lines
 }
 
 /// Shares `spare` lines among jobs one at a time, so each gets some before any gets more.
@@ -250,50 +272,51 @@ fn share_lines(wanted: &[usize], mut spare: usize) -> Vec<usize> {
 }
 
 /// Fits one job's rows into `room` lines, counting the steps that did not fit.
-fn fit_rows(rows: Vec<Row>, room: usize) -> Vec<StyledLine> {
-    let wanted: usize = rows.iter().map(|r| r.lines.len()).sum();
-    if wanted <= room {
-        return rows.into_iter().flat_map(|r| r.lines).collect();
+fn fit_rows(mut rows: Vec<Row>, room: usize) -> Vec<StyledLine> {
+    if rows.iter().map(Row::height).sum::<usize>() <= room {
+        return draw_rows(&rows);
     }
     if room == 0 {
         return Vec::new();
     }
-    let mut lines = Vec::new();
-    let mut hidden = 0;
-    for row in rows {
-        if hidden == 0 && lines.len() + row.lines.len() < room {
-            lines.extend(row.lines);
-        } else {
-            hidden += row.steps;
-        }
-    }
-    let noun = if hidden == 1 { "step" } else { "steps" };
-    lines.push(vec![segment(
-        format!("└─ … {hidden} more {noun}"),
-        Style::Dim,
-    )]);
-    lines
+    // One line of the room is kept for the count.
+    let mut used = 0;
+    let shown = rows
+        .iter()
+        .take_while(|row| {
+            used += row.height();
+            used < room
+        })
+        .count();
+    let hidden = rows.split_off(shown);
+    let steps: usize = hidden.iter().map(|r| r.steps).sum();
+    let noun = if steps == 1 { "step" } else { "steps" };
+    rows.push(Row {
+        depth: hidden.iter().map(|r| r.depth).min().unwrap_or(0),
+        entry: vec![segment(format!("… {steps} more {noun}"), Style::Dim)],
+        folder: None,
+        steps,
+    });
+    draw_rows(&rows)
 }
 
-/// Cuts a styled line to `width` characters, ending in `…` when something was removed.
-fn truncate_line(line: StyledLine, width: usize) -> StyledLine {
-    let length: usize = line.iter().map(|s| s.text.chars().count()).sum();
-    if length <= width {
+/// Cuts a styled line to `max` columns, ending in `…` when something was removed.
+fn truncate_line(line: StyledLine, max: usize) -> StyledLine {
+    if line.iter().map(|s| width(&s.text)).sum::<usize>() <= max {
         return line;
     }
-    let mut left = width;
+    let mut left = max;
     let mut out = Vec::new();
     for s in line {
         if left == 0 {
             break;
         }
-        let n = s.text.chars().count();
+        let n = width(&s.text);
         if n < left {
             left -= n;
             out.push(s);
         } else {
-            let mut text: String = s.text.chars().take(left - 1).collect();
-            text.push('…');
+            let text = format!("{}…", fitting(&s.text, left - 1));
             out.push(segment(text, s.style));
             left = 0;
         }
@@ -328,7 +351,7 @@ fn job_lines(
     liveness: &[Liveness],
     colours: &[usize],
     error: Option<&str>,
-    width: usize,
+    max: usize,
 ) -> Vec<StyledLine> {
     let plain = |line: String| vec![segment(line, Style::Plain)];
     let header = match error {
@@ -338,9 +361,13 @@ fn job_lines(
             format!("tw top · {} {noun} · q to quit", jobs.len())
         }
     };
-    let mut lines = vec![plain(truncate(&header, width))];
+    let mut lines = vec![plain(truncate(&header, max))];
+    // After a failed scan the last jobs would only be stale.
+    if error.is_some() {
+        return lines;
+    }
     if jobs.is_empty() {
-        let empty = truncate("No jobs running in your terminals.", width);
+        let empty = truncate("No jobs running in your terminals.", max);
         lines.push(plain(empty));
         return lines;
     }
@@ -352,25 +379,21 @@ fn job_lines(
     let labels: Vec<String> = (0..jobs.len())
         .map(|i| liveness_label(liveness.get(i).copied().unwrap_or(Liveness::Unknown)))
         .collect();
-    let w_live = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    let w_tty = jobs
-        .iter()
-        .map(|j| j.tty.chars().count())
-        .max()
-        .unwrap_or(0);
+    let w_live = labels.iter().map(|l| width(l)).max().unwrap_or(0);
+    let w_tty = jobs.iter().map(|j| width(&j.tty)).max().unwrap_or(0);
     let fixed = COLUMN_GAP + w_time + COLUMN_GAP + w_live + COLUMN_GAP + w_tty;
     let w_title = jobs
         .iter()
-        .map(|j| j.title.chars().count())
+        .map(|j| width(&j.title))
         .max()
         .unwrap_or(0)
-        .min(width.saturating_sub(fixed));
+        .min(max.saturating_sub(fixed));
     for (i, ((job, time), label)) in jobs.iter().zip(&times).zip(&labels).enumerate() {
         let title = truncate(&job.title, w_title);
-        let pad = " ".repeat(w_title - title.chars().count());
+        let pad = " ".repeat(w_title - width(&title));
         let rest = format!("{pad}  {time:>w_time$}  {label:<w_live$}  {}", job.tty);
         let row = job_row(&job.title, &title, rest, colour_of(colours, i));
-        lines.push(truncate_line(row, width));
+        lines.push(truncate_line(row, max));
     }
     lines
 }
@@ -391,14 +414,14 @@ pub fn top_lines(
         .map(|i| {
             let mut rows = Vec::new();
             if let Some(job_steps) = steps.get(i) {
-                tree_rows(&job_nodes(job_steps), "", colour_of(colours, i), &mut rows);
+                tree_rows(&job_nodes(job_steps), 0, colour_of(colours, i), &mut rows);
             }
             rows
         })
         .collect();
     let wanted: Vec<usize> = rows
         .iter()
-        .map(|r| r.iter().map(|row| row.lines.len()).sum())
+        .map(|r| r.iter().map(Row::height).sum())
         .collect();
     let rooms = share_lines(&wanted, height.saturating_sub(1 + jobs.len()));
     let mut trees = rows.into_iter().zip(rooms);
@@ -621,6 +644,79 @@ mod tests {
         let none = screen(3);
         assert!(none[1].starts_with('a') && none[2].starts_with('b'));
         assert_eq!(screen(2).len(), 2);
+    }
+
+    #[test]
+    fn cut_trees_leave_no_line_without_a_sibling() {
+        let mut b = step(2, Some(1), "b", 8);
+        b.folder = Some("dir".into());
+        let steps = || {
+            running(vec![
+                step(1, None, "a", 9),
+                b.clone(),
+                step(3, Some(2), "c", 7),
+                step(4, Some(2), "d", 6),
+                step(5, Some(1), "e", 5),
+                step(6, None, "f", 4),
+            ])
+        };
+        // The hidden rows reach the top level, so the count is a sibling of `a`.
+        assert_eq!(
+            tree(steps(), 6),
+            [
+                "├─ ▸ RUNNING a (0:09)",
+                "│  └─ ▸ RUNNING b (0:08)",
+                "│     dir",
+                "└─ … 4 more steps",
+            ]
+        );
+        let inner = || {
+            let mut all = steps();
+            all.running.pop();
+            all
+        };
+        // The shallowest hidden row is `e`, a sibling of `b`.
+        assert_eq!(
+            tree(inner(), 7),
+            [
+                "└─ ▸ RUNNING a (0:09)",
+                "   ├─ ▸ RUNNING b (0:08)",
+                "   │  │  dir",
+                "   │  └─ ▸ RUNNING c (0:07)",
+                "   └─ … 2 more steps",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_scan_shows_only_the_error() {
+        let steps = [running(vec![step(1, None, "x", 3)])];
+        let live = [Liveness::Working];
+        let jobs = [job("make", 9, 1)];
+        let lines = top_lines(&jobs, &live, &steps, &[], Some("boom"), 80, 10);
+        let shown: Vec<String> = lines.iter().map(text).collect();
+        assert_eq!(shown, ["tw top · error: boom · q to quit"]);
+        assert_eq!(text_lines(&[], &[], Some("boom"), 80).len(), 1);
+    }
+
+    #[test]
+    fn wide_titles_keep_columns_aligned_and_are_not_split() {
+        let jobs = [job("漢字漢字", 7, 1), job("abc", 7, 2)];
+        let lines = text_lines(&jobs, &[], None, 80);
+        assert_eq!(lines[1], "漢字漢字  0:07  —  ttys003");
+        assert_eq!(lines[2], "abc       0:07  —  ttys003");
+        // Seven columns for the title: the fourth character does not fit beside `…`.
+        let cut = text_lines(&jobs, &[], None, 7 + 18);
+        assert_eq!(cut[1], "漢字漢…  0:07  —  ttys003");
+        assert_eq!(cut[2], "abc      0:07  —  ttys003");
+        let odd = text_lines(&jobs, &[], None, 6 + 18);
+        assert_eq!(odd[1], "漢字…   0:07  —  ttys003");
+        assert_eq!(odd[2], "abc     0:07  —  ttys003");
+        for max in 0..30 {
+            for line in top_lines(&jobs, &[], &[], &[], None, max, 10) {
+                assert!(line.iter().map(|s| width(&s.text)).sum::<usize>() <= max);
+            }
+        }
     }
 
     #[test]
