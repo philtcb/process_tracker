@@ -1,10 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use crate::select::{Job, JobKey, Member};
 
 /// CPU used in one tick, as a share of the tick, that counts as working.
 const WORKING_CPU_PERCENT: u128 = 1;
+/// How many ticks of CPU use the sparkline shows.
+pub(crate) const TRACE_TICKS: usize = 10;
+/// Sparkline levels from no CPU use to one whole core.
+const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// What one process has used since it started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +37,39 @@ type ProcId = (i32, i64);
 /// CPU that exited processes will add to each parent's total, though it was already counted.
 type Credits = HashMap<ProcId, u64>;
 
+/// What one job's processes used during the latest tick.
+pub(crate) struct Work {
+    wall: Duration,
+    /// CPU of the whole job, including exited children not counted before.
+    pub(crate) cpu_ns: u64,
+    pub(crate) bytes_written: u64,
+    /// The members that used CPU of their own or wrote anything.
+    pub(crate) members: Vec<MemberWork>,
+}
+
+/// What one member used during the latest tick.
+pub(crate) struct MemberWork {
+    pub(crate) pid: i32,
+    /// Its own CPU time only, without reaped children.
+    pub(crate) own_cpu_ns: u64,
+}
+
+impl Work {
+    /// True when the job used enough CPU or wrote anything.
+    fn counts(&self) -> bool {
+        let cpu = u128::from(self.cpu_ns);
+        self.bytes_written > 0
+            || (cpu > 0 && cpu * 100 >= self.wall.as_nanos() * WORKING_CPU_PERCENT)
+    }
+
+    /// The sparkline level of this tick's CPU use.
+    fn level(&self) -> char {
+        let top = LEVELS.len() as u128 - 1;
+        let wall = self.wall.as_nanos().max(1);
+        LEVELS[(u128::from(self.cpu_ns) * top).div_ceil(wall).min(top) as usize]
+    }
+}
+
 /// What is remembered about one job between ticks.
 struct Sample {
     at: Duration,
@@ -43,6 +80,10 @@ struct Sample {
     parents: HashMap<ProcId, i32>,
     /// Credit from this tick that may still be used at the next one.
     credits: Credits,
+    /// None until the job has been measured over a whole tick.
+    work: Option<Work>,
+    /// One sparkline level per recent tick, oldest first.
+    trace: VecDeque<char>,
 }
 
 /// Compares each job's resource use with the previous tick.
@@ -77,17 +118,21 @@ fn exited_credits(prev: &Sample, usage: &HashMap<ProcId, Usage>, members: &[Memb
     credits
 }
 
-/// True when the processes used enough CPU or wrote anything since the previous sample.
+/// Measures what the processes used since the previous sample.
 ///
 /// CPU rises are first reduced by the previous tick's credit, then by `fresh`, which is used up.
-fn did_work(
+fn measure(
     prev: &Sample,
     usage: &HashMap<ProcId, Usage>,
     wall: Duration,
     fresh: &mut Credits,
-) -> bool {
-    let mut cpu_ns: u128 = 0;
-    let mut bytes: u128 = 0;
+) -> Work {
+    let mut work = Work {
+        wall,
+        cpu_ns: 0,
+        bytes_written: 0,
+        members: Vec::new(),
+    };
     for (id, now) in usage {
         let before = match prev.usage.get(id) {
             Some(before) => *before,
@@ -102,13 +147,32 @@ fn did_work(
             rise -= used;
             *credit -= used;
         }
-        cpu_ns += u128::from(rise);
-        bytes += u128::from(now.bytes_written.saturating_sub(before.bytes_written));
+        let own_cpu_ns = now.own_cpu_ns.saturating_sub(before.own_cpu_ns);
+        let bytes_written = now.bytes_written.saturating_sub(before.bytes_written);
+        work.cpu_ns = work.cpu_ns.saturating_add(rise);
+        work.bytes_written = work.bytes_written.saturating_add(bytes_written);
+        if own_cpu_ns > 0 || bytes_written > 0 {
+            work.members.push(MemberWork {
+                pid: id.0,
+                own_cpu_ns,
+            });
+        }
     }
-    bytes > 0 || (cpu_ns > 0 && cpu_ns * 100 >= wall.as_nanos() * WORKING_CPU_PERCENT)
+    work
 }
 
 impl Tracker {
+    /// What the job used during the latest tick, once measured.
+    pub(crate) fn work(&self, key: &JobKey) -> Option<&Work> {
+        self.samples.get(key)?.work.as_ref()
+    }
+
+    /// The job's sparkline, empty until it has been measured.
+    pub(crate) fn trace(&self, key: &JobKey) -> String {
+        let sample = self.samples.get(key);
+        sample.map_or_else(String::new, |s| s.trace.iter().collect())
+    }
+
     /// Returns one liveness per job, in order, and forgets jobs no longer listed.
     ///
     /// `now` is a steady clock; `now_secs` is the time the process list was read.
@@ -128,7 +192,7 @@ impl Tracker {
                     .find(|m| m.pid == job.key.pgid)
                     .map(|m| m.start_secs);
                 // A new start time on the leader's pid means the pid was reused.
-                let prev = previous.remove(&job.key).filter(|p| {
+                let mut prev = previous.remove(&job.key).filter(|p| {
                     leader_start.is_none()
                         || p.leader_start.is_none()
                         || p.leader_start == leader_start
@@ -142,9 +206,21 @@ impl Tracker {
                     .as_ref()
                     .map(|p| exited_credits(p, &usage, &job.members))
                     .unwrap_or_default();
-                let worked = prev
+                let work = prev
                     .as_ref()
-                    .is_some_and(|p| did_work(p, &usage, now.saturating_sub(p.at), &mut credits));
+                    .filter(|_| !usage.is_empty())
+                    .map(|p| measure(p, &usage, now.saturating_sub(p.at), &mut credits));
+                let worked = work.as_ref().is_some_and(Work::counts);
+                let mut trace = prev
+                    .as_mut()
+                    .map(|p| std::mem::take(&mut p.trace))
+                    .unwrap_or_default();
+                if let Some(work) = &work {
+                    trace.push_back(work.level());
+                    if trace.len() > TRACE_TICKS {
+                        trace.pop_front();
+                    }
+                }
                 let last_working = match &prev {
                     Some(p) if !worked => p.last_working,
                     _ => now,
@@ -180,6 +256,8 @@ impl Tracker {
                             .map(|m| ((m.pid, m.start_secs), m.ppid))
                             .collect(),
                         credits,
+                        work,
+                        trace,
                     },
                 );
                 liveness
@@ -395,5 +473,27 @@ mod tests {
         assert_eq!(tick(&mut t, 1, &reused, &[(20, 0, 0)]), Liveness::Unknown);
         t.tick(Duration::from_secs(2), 1002, &[], |_| None);
         assert_eq!(tick(&mut t, 3, &reused, &[(20, 0, 0)]), Liveness::Unknown);
+    }
+
+    #[test]
+    fn the_trace_keeps_ten_levels_scaled_to_one_core() {
+        let mut t = Tracker::default();
+        let j = job(vec![member(20, 20, 900)]);
+        tick(&mut t, 0, &j, &[(20, 0, 0)]);
+        assert_eq!(t.trace(&j.key), "");
+        // No CPU, a trace of it, half a core, a whole core and two cores.
+        let mut cpu = 0;
+        for (secs, rise) in [0, 1, 500, 1000, 2000].into_iter().enumerate() {
+            cpu += rise;
+            tick(&mut t, secs as u64 + 1, &j, &[(20, cpu, 0)]);
+        }
+        assert_eq!(t.trace(&j.key), "▁▂▅██");
+        for secs in 6..13 {
+            tick(&mut t, secs, &j, &[(20, cpu, 0)]);
+        }
+        assert_eq!(t.trace(&j.key), "▅██▁▁▁▁▁▁▁");
+        let reused = job(vec![member(20, 20, 1001)]);
+        tick(&mut t, 13, &reused, &[(20, 0, 0)]);
+        assert_eq!(t.trace(&j.key), "");
     }
 }

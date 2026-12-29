@@ -1,15 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::activity::{Activity, Phase};
 use crate::format::{fitting, format_duration, format_elapsed, format_quiet, width};
 use crate::select::Job;
 use crate::steps::{JobSteps, Step};
-use crate::tracker::Liveness;
+use crate::tracker::{Liveness, TRACE_TICKS};
 
 const COLUMN_GAP: usize = 2;
 /// How deep the step tree indents; deeper steps are folded into the last level.
 const MAX_DEPTH: usize = 3;
 /// How many finished entries each job lists before folding the rest.
 const FINISHED_SHOWN: usize = 3;
+/// How many cells the progress bar is wide.
+const BAR_CELLS: usize = 10;
+/// How wide the widest percentage, `99%`, is.
+const PERCENT_WIDTH: usize = 3;
 
 /// How one piece of a line is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +22,8 @@ pub enum Style {
     Plain,
     Bold,
     Dim,
+    Green,
+    Yellow,
     /// Reverse video, bold.
     Reverse,
     /// A job's command name: bold, in the job's colour.
@@ -324,8 +331,17 @@ fn truncate_line(line: StyledLine, max: usize) -> StyledLine {
     out
 }
 
-/// One job row, with the command before the project name highlighted.
-fn job_row(job_title: &str, shown: &str, rest: String, colour: usize) -> StyledLine {
+/// Adds text to a line, joining it to the last segment when the style is the same.
+fn push_text(line: &mut StyledLine, text: &str, style: Style) {
+    match line.last_mut() {
+        Some(last) if last.style == style => last.text.push_str(text),
+        _ if !text.is_empty() => line.push(segment(text, style)),
+        _ => {}
+    }
+}
+
+/// One job row: the command before the project name highlighted, then the other columns.
+fn job_row(job_title: &str, shown: &str, rest: StyledLine, colour: usize) -> StyledLine {
     let head = job_title.rsplit_once(" · ").map_or(job_title, |(h, _)| h);
     let cut = shown
         .char_indices()
@@ -336,7 +352,10 @@ fn job_row(job_title: &str, shown: &str, rest: String, colour: usize) -> StyledL
     if !name.is_empty() {
         line.push(segment(name, Style::Title(colour)));
     }
-    line.push(segment(format!("{project}{rest}"), Style::Plain));
+    push_text(&mut line, project, Style::Plain);
+    for s in rest {
+        push_text(&mut line, &s.text, s.style);
+    }
     line
 }
 
@@ -345,14 +364,58 @@ fn colour_of(colours: &[usize], i: usize) -> usize {
     colours.get(i).copied().unwrap_or(0)
 }
 
+/// The colour a liveness is drawn in.
+fn liveness_style(liveness: Liveness) -> Style {
+    match liveness {
+        Liveness::Working => Style::Green,
+        Liveness::Quiet(_) => Style::Dim,
+        Liveness::Paused => Style::Yellow,
+        Liveness::Unknown => Style::Plain,
+    }
+}
+
+/// The text of the phase column.
+fn phase_label(phase: &Phase) -> String {
+    match phase {
+        Phase::Building { program, count } => format!("building {program} ×{count}"),
+        Phase::Downloading => "downloading".to_string(),
+        Phase::WritingFiles => "writing files".to_string(),
+        Phase::Computing => "computing".to_string(),
+    }
+}
+
+/// A progress bar and its percentage.
+fn progress_bar(percent: u8) -> String {
+    let done = (usize::from(percent) * BAR_CELLS / 100).min(BAR_CELLS);
+    format!(
+        "{}{} {:>PERCENT_WIDTH$}",
+        "▓".repeat(done),
+        "░".repeat(BAR_CELLS - done),
+        format!("{percent}%")
+    )
+}
+
+/// Everything `tw top` draws; the lists after `jobs` follow its order.
+#[derive(Clone, Copy, Default)]
+pub struct TopView<'a> {
+    pub jobs: &'a [Job],
+    pub liveness: &'a [Liveness],
+    pub activity: &'a [Activity],
+    pub steps: &'a [JobSteps],
+    pub colours: &'a [usize],
+    pub error: Option<&'a str>,
+}
+
 /// The header of `tw top` and one row per job, or the empty message.
-fn job_lines(
-    jobs: &[Job],
-    liveness: &[Liveness],
-    colours: &[usize],
-    error: Option<&str>,
-    max: usize,
-) -> Vec<StyledLine> {
+fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
+    let TopView {
+        jobs,
+        liveness,
+        activity,
+        colours,
+        error,
+        ..
+    } = *view;
     let plain = |line: String| vec![segment(line, Style::Plain)];
     let header = match error {
         Some(e) => format!("tw top · error: {e} · q to quit"),
@@ -376,22 +439,79 @@ fn job_lines(
         .map(|j| format_elapsed(j.elapsed_secs))
         .collect();
     let w_time = times.iter().map(|t| t.len()).max().unwrap_or(0);
-    let labels: Vec<String> = (0..jobs.len())
-        .map(|i| liveness_label(liveness.get(i).copied().unwrap_or(Liveness::Unknown)))
+    let states: Vec<Liveness> = (0..jobs.len())
+        .map(|i| liveness.get(i).copied().unwrap_or(Liveness::Unknown))
         .collect();
+    let labels: Vec<String> = states.iter().map(|&s| liveness_label(s)).collect();
     let w_live = labels.iter().map(|l| width(l)).max().unwrap_or(0);
     let w_tty = jobs.iter().map(|j| width(&j.tty)).max().unwrap_or(0);
-    let fixed = COLUMN_GAP + w_time + COLUMN_GAP + w_live + COLUMN_GAP + w_tty;
-    let w_title = jobs
+    let none = Activity::default();
+    let doing: Vec<&Activity> = (0..jobs.len())
+        .map(|i| activity.get(i).unwrap_or(&none))
+        .collect();
+    let phases: Vec<String> = doing
         .iter()
-        .map(|j| width(&j.title))
-        .max()
-        .unwrap_or(0)
-        .min(max.saturating_sub(fixed));
-    for (i, ((job, time), label)) in jobs.iter().zip(&times).zip(&labels).enumerate() {
+        .map(|a| a.phase.as_ref().map_or_else(String::new, phase_label))
+        .collect();
+    let bars: Vec<String> = doing
+        .iter()
+        .map(|a| a.percent.map_or_else(String::new, progress_bar))
+        .collect();
+    // Each optional column's width; zero when no job has anything to put there.
+    let mut w_trace = if doing.iter().any(|a| !a.trace.is_empty()) {
+        TRACE_TICKS
+    } else {
+        0
+    };
+    let mut w_phase = phases.iter().map(|p| width(p)).max().unwrap_or(0);
+    let mut w_bar = bars.iter().map(|b| width(b)).max().unwrap_or(0);
+    let widest = jobs.iter().map(|j| width(&j.title)).max().unwrap_or(0);
+    let fixed = |w_trace: usize, w_phase: usize, w_bar: usize| {
+        let extra = |w: usize, gap: usize| if w > 0 { w + gap } else { 0 };
+        COLUMN_GAP * 3
+            + w_time
+            + w_live
+            + w_tty
+            + extra(w_trace, 1)
+            + extra(w_phase, COLUMN_GAP)
+            + extra(w_bar, COLUMN_GAP)
+    };
+    // On a narrow screen columns go one at a time before any title is cut.
+    if widest + fixed(w_trace, w_phase, w_bar) > max {
+        w_trace = 0;
+    }
+    if widest + fixed(w_trace, w_phase, w_bar) > max {
+        w_bar = 0;
+    }
+    if widest + fixed(w_trace, w_phase, w_bar) > max {
+        w_phase = 0;
+    }
+    let w_title = widest.min(max.saturating_sub(fixed(w_trace, w_phase, w_bar)));
+    let gap = " ".repeat(COLUMN_GAP);
+    let padded =
+        |text: &str, w: usize| format!("{text}{}", " ".repeat(w.saturating_sub(width(text))));
+    for (i, job) in jobs.iter().enumerate() {
         let title = truncate(&job.title, w_title);
         let pad = " ".repeat(w_title - width(&title));
-        let rest = format!("{pad}  {time:>w_time$}  {label:<w_live$}  {}", job.tty);
+        let mut rest = vec![segment(
+            format!("{pad}{gap}{:>w_time$}{gap}", times[i]),
+            Style::Plain,
+        )];
+        if w_trace > 0 {
+            // The newest tick stays in the same column while the trace fills.
+            let trace = &doing[i].trace;
+            let empty = " ".repeat(w_trace.saturating_sub(width(trace)));
+            rest.push(segment(format!("{empty}{trace} "), Style::Plain));
+        }
+        rest.push(segment(labels[i].clone(), liveness_style(states[i])));
+        let mut tail = padded("", w_live - width(&labels[i]));
+        for (text, w) in [(&phases[i], w_phase), (&bars[i], w_bar)] {
+            if w > 0 {
+                tail.push_str(&gap);
+                tail.push_str(&padded(text, w));
+            }
+        }
+        rest.push(segment(format!("{tail}{gap}{}", job.tty), Style::Plain));
         let row = job_row(&job.title, &title, rest, colour_of(colours, i));
         lines.push(truncate_line(row, max));
     }
@@ -399,16 +519,14 @@ fn job_lines(
 }
 
 /// The lines `tw top` shows: a header, then each job's row and step tree, at most `height`.
-pub fn top_lines(
-    jobs: &[Job],
-    liveness: &[Liveness],
-    steps: &[JobSteps],
-    colours: &[usize],
-    error: Option<&str>,
-    width: usize,
-    height: usize,
-) -> Vec<StyledLine> {
-    let mut text = job_lines(jobs, liveness, colours, error, width).into_iter();
+pub fn top_lines(view: &TopView, width: usize, height: usize) -> Vec<StyledLine> {
+    let TopView {
+        jobs,
+        steps,
+        colours,
+        ..
+    } = *view;
+    let mut text = job_lines(view, width).into_iter();
     let mut lines: Vec<StyledLine> = text.next().into_iter().collect();
     let rows: Vec<Vec<Row>> = (0..jobs.len())
         .map(|i| {
@@ -463,8 +581,13 @@ mod tests {
         error: Option<&str>,
         width: usize,
     ) -> Vec<String> {
-        let lines = top_lines(jobs, liveness, &[], &[], error, width, 100);
-        lines.iter().map(text).collect()
+        let view = TopView {
+            jobs,
+            liveness,
+            error,
+            ..Default::default()
+        };
+        top_lines(&view, width, 100).iter().map(text).collect()
     }
 
     fn step(pid: i32, parent: Option<i32>, title: &str, age: i64) -> Step {
@@ -486,7 +609,15 @@ mod tests {
     /// The step lines under one job on a screen of `height` lines.
     fn tree(steps: JobSteps, height: usize) -> Vec<String> {
         let jobs = [job("make", 9, 1)];
-        let lines = top_lines(&jobs, &[], &[steps], &[], None, 80, height);
+        let lines = top_lines(
+            &TopView {
+                jobs: &jobs,
+                steps: &[steps],
+                ..Default::default()
+            },
+            80,
+            height,
+        );
         lines.iter().skip(2).map(text).collect()
     }
 
@@ -561,7 +692,15 @@ mod tests {
     #[test]
     fn badges_are_reversed_and_folders_dimmed() {
         let steps = running(vec![step(1, None, "dist/index.js serve", 3)]);
-        let lines = top_lines(&[job("make", 9, 1)], &[], &[steps], &[], None, 80, 10);
+        let lines = top_lines(
+            &TopView {
+                jobs: &[job("make", 9, 1)],
+                steps: &[steps],
+                ..Default::default()
+            },
+            80,
+            10,
+        );
         assert_eq!(
             lines[2],
             [
@@ -579,7 +718,14 @@ mod tests {
     #[test]
     fn a_job_rows_command_is_highlighted_and_its_project_is_not() {
         let jobs = [job("npm install · web-app", 7, 1), job("make", 9, 2)];
-        let lines = top_lines(&jobs, &[], &[], &[], None, 80, 10);
+        let lines = top_lines(
+            &TopView {
+                jobs: &jobs,
+                ..Default::default()
+            },
+            80,
+            10,
+        );
         assert_eq!(
             lines[1],
             [
@@ -594,7 +740,14 @@ mod tests {
                 segment("                   0:09  —  ttys003", Style::Plain),
             ]
         );
-        let cut = top_lines(&jobs[..1], &[], &[], &[], None, 25, 10);
+        let cut = top_lines(
+            &TopView {
+                jobs: &jobs[..1],
+                ..Default::default()
+            },
+            25,
+            10,
+        );
         assert_eq!(
             cut[1],
             [
@@ -632,7 +785,15 @@ mod tests {
             running(vec![step(4, None, "w", 1)]),
         ];
         let screen = |height| -> Vec<String> {
-            let lines = top_lines(&jobs, &[], &steps, &[], None, 80, height);
+            let lines = top_lines(
+                &TopView {
+                    jobs: &jobs,
+                    steps: &steps,
+                    ..Default::default()
+                },
+                80,
+                height,
+            );
             lines.iter().map(text).collect()
         };
         assert_eq!(screen(7).len(), 7);
@@ -693,7 +854,17 @@ mod tests {
         let steps = [running(vec![step(1, None, "x", 3)])];
         let live = [Liveness::Working];
         let jobs = [job("make", 9, 1)];
-        let lines = top_lines(&jobs, &live, &steps, &[], Some("boom"), 80, 10);
+        let lines = top_lines(
+            &TopView {
+                jobs: &jobs,
+                liveness: &live,
+                steps: &steps,
+                error: Some("boom"),
+                ..Default::default()
+            },
+            80,
+            10,
+        );
         let shown: Vec<String> = lines.iter().map(text).collect();
         assert_eq!(shown, ["tw top · error: boom · q to quit"]);
         assert_eq!(text_lines(&[], &[], Some("boom"), 80).len(), 1);
@@ -713,7 +884,14 @@ mod tests {
         assert_eq!(odd[1], "漢字…   0:07  —  ttys003");
         assert_eq!(odd[2], "abc     0:07  —  ttys003");
         for max in 0..30 {
-            for line in top_lines(&jobs, &[], &[], &[], None, max, 10) {
+            for line in top_lines(
+                &TopView {
+                    jobs: &jobs,
+                    ..Default::default()
+                },
+                max,
+                10,
+            ) {
                 assert!(line.iter().map(|s| width(&s.text)).sum::<usize>() <= max);
             }
         }
@@ -723,7 +901,15 @@ mod tests {
     fn step_lines_are_cut_to_the_width() {
         for width in 0..40 {
             let steps = running(vec![step(1, None, "dist/index.js serve", 3)]);
-            for line in top_lines(&[job("make", 9, 1)], &[], &[steps], &[], None, width, 10) {
+            for line in top_lines(
+                &TopView {
+                    jobs: &[job("make", 9, 1)],
+                    steps: &[steps],
+                    ..Default::default()
+                },
+                width,
+                10,
+            ) {
                 assert!(text(&line).chars().count() <= width);
             }
         }
@@ -786,7 +972,16 @@ mod tests {
                 finished: vec![finished("w", 1, 1)],
             },
         ];
-        let lines = top_lines(&jobs, &[], &steps, &[1, 4], None, 80, 20);
+        let lines = top_lines(
+            &TopView {
+                jobs: &jobs,
+                steps: &steps,
+                colours: &[1, 4],
+                ..Default::default()
+            },
+            80,
+            20,
+        );
         let colours: Vec<Style> = lines
             .iter()
             .flatten()
@@ -804,5 +999,102 @@ mod tests {
                 Style::Name(4),
             ]
         );
+    }
+
+    fn activity(trace: &str, phase: Option<Phase>, percent: Option<u8>) -> Activity {
+        Activity {
+            trace: trace.into(),
+            phase,
+            percent,
+        }
+    }
+
+    /// The job rows for one working copy and one quiet job.
+    fn busy_rows(width: usize) -> Vec<String> {
+        let jobs = [job("cp big.iso", 7, 1), job("make", 9, 2)];
+        let doing = [
+            activity("▁▅█", Some(Phase::WritingFiles), Some(45)),
+            activity("▁", None, None),
+        ];
+        let view = TopView {
+            jobs: &jobs,
+            liveness: &[Liveness::Working, Liveness::Quiet(3)],
+            activity: &doing,
+            ..Default::default()
+        };
+        let lines = top_lines(&view, width, 10);
+        lines.iter().skip(1).map(text).collect()
+    }
+
+    #[test]
+    fn rows_show_sparkline_phase_and_bar_between_state_and_terminal() {
+        assert_eq!(
+            busy_rows(80),
+            [
+                "cp big.iso  0:07         ▁▅█ working   writing files  ▓▓▓▓░░░░░░ 45%  ttys003",
+                "make        0:09           ▁ quiet 3s                                 ttys003",
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow_screens_drop_sparkline_then_bar_then_phase_then_cut_titles() {
+        let full = busy_rows(80)[0].chars().count();
+        let no_trace = "cp big.iso  0:07  working   writing files  ▓▓▓▓░░░░░░ 45%  ttys003";
+        let no_bar = "cp big.iso  0:07  working   writing files  ttys003";
+        let no_phase = "cp big.iso  0:07  working   ttys003";
+        assert_eq!(busy_rows(full - 1)[0], no_trace);
+        assert_eq!(busy_rows(no_trace.chars().count())[0], no_trace);
+        assert_eq!(busy_rows(no_trace.chars().count() - 1)[0], no_bar);
+        assert_eq!(busy_rows(no_bar.chars().count() - 1)[0], no_phase);
+        assert_eq!(
+            busy_rows(no_phase.chars().count() - 1)[0],
+            "cp big.i…  0:07  working   ttys003"
+        );
+        for width in 0..full {
+            for row in busy_rows(width) {
+                assert!(row.chars().count() <= width);
+            }
+        }
+    }
+
+    #[test]
+    fn bars_fill_one_cell_per_tenth() {
+        assert_eq!(progress_bar(0), "░░░░░░░░░░  0%");
+        assert_eq!(progress_bar(9), "░░░░░░░░░░  9%");
+        assert_eq!(progress_bar(99), "▓▓▓▓▓▓▓▓▓░ 99%");
+    }
+
+    #[test]
+    fn building_names_the_program_and_count() {
+        let phase = Phase::Building {
+            program: "cc1".into(),
+            count: 3,
+        };
+        assert_eq!(phase_label(&phase), "building cc1 ×3");
+    }
+
+    #[test]
+    fn state_words_are_coloured() {
+        let jobs = [
+            job("a", 9, 1),
+            job("b", 9, 2),
+            job("c", 9, 3),
+            job("d", 9, 4),
+        ];
+        let view = TopView {
+            jobs: &jobs,
+            liveness: &[Liveness::Working, Liveness::Quiet(3), Liveness::Paused],
+            ..Default::default()
+        };
+        let lines = top_lines(&view, 80, 10);
+        let style_of = |line: usize, word: &str| {
+            let found = lines[line].iter().find(|s| s.text.contains(word));
+            found.map(|s| s.style)
+        };
+        assert_eq!(style_of(1, "working"), Some(Style::Green));
+        assert_eq!(style_of(2, "quiet 3s"), Some(Style::Dim));
+        assert_eq!(style_of(3, "paused"), Some(Style::Yellow));
+        assert_eq!(style_of(4, "—"), Some(Style::Plain));
     }
 }

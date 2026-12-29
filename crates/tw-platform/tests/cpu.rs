@@ -55,6 +55,7 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         "open files",
         "select_jobs",
         "tracker",
+        "activity",
         "steps",
         "top_lines",
     ]
@@ -64,6 +65,7 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     let mut large_reads = 0;
     let mut tracker = tw_core::Tracker::default();
     let mut step_tracker = tw_core::StepTracker::default();
+    let mut activity_tracker = tw_core::ActivityTracker::default();
     let start = thread_cpu_time();
     for cycle in 0..CYCLES {
         let (mut snapshot, stats) = tw_platform::snapshot_with_stats().expect("snapshot");
@@ -88,11 +90,13 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         let mut open_tried = 0;
         let mut open_read = 0;
         let mut saw_large = false;
+        let mut opened = HashMap::new();
         for member in jobs.iter().flat_map(|job| &job.members) {
             open_tried += 1;
             if let Some(open) = tw_platform::open_files(member.pid) {
                 open_read += 1;
                 saw_large |= open.reading.iter().any(|f| f.inode == large_inode);
+                opened.insert(member.pid, open);
             }
         }
         large_reads += u32::from(saw_large);
@@ -103,19 +107,29 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
             &jobs,
             |pid| usage.get(&pid).copied(),
         );
+        let before_activity = thread_cpu_time();
+        let activity = activity_tracker.tick(
+            &tracker,
+            &jobs,
+            &liveness,
+            |pid| opened.get(&pid).cloned(),
+            |pid| {
+                let found = snapshot.procs.iter().find(|p| p.pid == pid);
+                found.map(|p| p.comm.as_str())
+            },
+        );
         let before_steps = thread_cpu_time();
         let running = tw_core::build_steps(&snapshot, &jobs);
         let steps = step_tracker.tick(&snapshot, &jobs, running);
         let before_lines = thread_cpu_time();
-        std::hint::black_box(tw_core::top_lines(
-            &jobs,
-            &liveness,
-            &steps,
-            &[],
-            None,
-            120,
-            40,
-        ));
+        let view = tw_core::TopView {
+            jobs: &jobs,
+            liveness: &liveness,
+            activity: &activity,
+            steps: &steps,
+            ..Default::default()
+        };
+        std::hint::black_box(tw_core::top_lines(&view, 120, 40));
         let done = thread_cpu_time();
         let busy_steps = jobs
             .iter()
@@ -133,7 +147,8 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
             (before_open - before_usage, usage_tried, usage.len() as u64),
             (before_tracker - before_open, open_tried, open_read),
             (before_usage - before_select, 0, 0),
-            (before_steps - before_tracker, 0, 0),
+            (before_activity - before_tracker, 0, 0),
+            (before_steps - before_activity, 0, 0),
             (before_lines - before_steps, 0, 0),
             (done - before_lines, 0, 0),
         ];

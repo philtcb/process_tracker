@@ -8,7 +8,10 @@ use ratatui::style::{Color, Modifier, Style as SpanStyle};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use tw_core::{Job, JobSteps, Liveness, StepTracker, Style, StyledLine, Tracker};
+use tw_core::{
+    Activity, ActivityTracker, Job, JobSteps, Liveness, StepTracker, Style, StyledLine, TopView,
+    Tracker,
+};
 
 const TICK: Duration = Duration::from_secs(1);
 /// The colours job titles are drawn in, in the order they are handed out.
@@ -100,6 +103,8 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut jobs: Vec<Job> = Vec::new();
     let mut liveness: Vec<Liveness> = Vec::new();
     let mut tracker = Tracker::default();
+    let mut activity: Vec<Activity> = Vec::new();
+    let mut activity_tracker = ActivityTracker::default();
     let mut steps: Vec<JobSteps> = Vec::new();
     let mut step_tracker = StepTracker::default();
     let mut palette = Colours::default();
@@ -113,6 +118,12 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
                 Ok((j, snapshot)) => {
                     let now_secs = snapshot.now_secs;
                     liveness = tracker.tick(started.elapsed(), now_secs, &j, tw_platform::usage);
+                    let name_of = |pid| {
+                        let found = snapshot.procs.iter().find(|p| p.pid == pid);
+                        found.map(|p| p.comm.as_str())
+                    };
+                    let open_of = tw_platform::open_files;
+                    activity = activity_tracker.tick(&tracker, &j, &liveness, open_of, name_of);
                     let running = tw_core::build_steps(&snapshot, &j);
                     steps = step_tracker.tick(&snapshot, &j, running);
                     colours = palette.assign(started.elapsed(), &j);
@@ -123,10 +134,15 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             }
             next_tick = Instant::now() + TICK;
         }
-        terminal.draw(|frame| {
-            let error = error.as_deref();
-            draw(frame, &jobs, &liveness, &steps, &colours, error)
-        })?;
+        let view = TopView {
+            jobs: &jobs,
+            liveness: &liveness,
+            activity: &activity,
+            steps: &steps,
+            colours: &colours,
+            error: error.as_deref(),
+        };
+        terminal.draw(|frame| draw(frame, &view))?;
         let wait = next_tick.saturating_duration_since(Instant::now());
         if event::poll(wait)? {
             if let Event::Key(key) = event::read()? {
@@ -147,6 +163,8 @@ fn to_line(line: StyledLine) -> Line<'static> {
                 Style::Plain => SpanStyle::new(),
                 Style::Bold => SpanStyle::new().add_modifier(Modifier::BOLD),
                 Style::Dim => SpanStyle::new().add_modifier(Modifier::DIM),
+                Style::Green => SpanStyle::new().fg(Color::Green),
+                Style::Yellow => SpanStyle::new().fg(Color::Yellow),
                 Style::Title(colour) => SpanStyle::new()
                     .fg(PALETTE[colour % PALETTE.len()])
                     .add_modifier(Modifier::BOLD),
@@ -162,17 +180,10 @@ fn to_line(line: StyledLine) -> Line<'static> {
 }
 
 /// Draws the header, job rows and their steps, fitted to the window.
-fn draw(
-    frame: &mut Frame,
-    jobs: &[Job],
-    liveness: &[Liveness],
-    steps: &[JobSteps],
-    colours: &[usize],
-    error: Option<&str>,
-) {
+fn draw(frame: &mut Frame, view: &TopView) {
     let area = frame.area();
     let (width, height) = (area.width as usize, area.height as usize);
-    let lines: Vec<Line> = tw_core::top_lines(jobs, liveness, steps, colours, error, width, height)
+    let lines: Vec<Line> = tw_core::top_lines(view, width, height)
         .into_iter()
         .map(to_line)
         .collect();
@@ -197,11 +208,17 @@ mod tests {
         }
     }
 
+    /// A screen with nothing known about the jobs but themselves.
+    fn view(jobs: &[Job]) -> TopView<'_> {
+        TopView {
+            jobs,
+            ..Default::default()
+        }
+    }
+
     fn screen(width: u16, height: u16, jobs: &[Job]) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|f| draw(f, jobs, &[], &[], &[], None))
-            .unwrap();
+        terminal.draw(|f| draw(f, &view(jobs))).unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .map(|y| {
@@ -263,9 +280,7 @@ mod tests {
     fn wide_titles_line_up_on_the_terminal() {
         let jobs = [job("漢字 👨‍👩‍👧", 7), job("abc", 754)];
         let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
-        terminal
-            .draw(|f| draw(f, &jobs, &[], &[], &[], None))
-            .unwrap();
+        terminal.draw(|f| draw(f, &view(&jobs))).unwrap();
         let buffer = terminal.backend().buffer();
         let tty_column = |y| (0..40).find(|&x| buffer[(x, y)].symbol() == "y");
         assert!(tty_column(1).is_some());
