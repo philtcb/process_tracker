@@ -74,9 +74,9 @@ A job is listed once the current time minus its captain's start time is at least
 `tw top` is the same photo on repeat, like a metronome at roughly 60 BPM.
 
 - Each tick reads the processes, picks jobs and updates liveness. The next tick is set 1 second after that work finishes (`tw/src/top.rs:12`, `:65-78`).
-- Between ticks it waits for input. A key press or other terminal event wakes it and it redraws. `q`, Esc or Ctrl-C quits (`top.rs:44-52`, `:79-87`).
+- Between ticks it waits for input. A key press or other terminal event wakes it and it redraws. Arrow keys pick a job, `space` folds its steps, `t` shows its raw process tree and `enter` opens its details panel; `q`, Esc or Ctrl-C quits (`tw/src/top.rs`).
 - If a read fails, the error goes in the header and the rows are cleared until the next good read (`top.rs:120-122`, `tw-core/src/view.rs:365-368`).
-- Narrow windows shorten the title first, then cut the row if needed (`view.rs:66-80`). Rows that don't fit the height are left off (`top.rs:114-128`).
+- Narrow windows drop the sparkline first, then the progress bar, then the phase, and only then shorten the title. Rows that don't fit the height are left off, and the list scrolls to keep a picked job on screen (`tw-core/src/view.rs`).
 
 ## 8. Working, quiet or paused
 
