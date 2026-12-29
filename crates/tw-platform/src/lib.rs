@@ -1,5 +1,7 @@
 //! The only crate that talks to the operating system's process APIs.
 
+#[cfg(target_os = "macos")]
+mod files;
 mod kinfo;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -11,7 +13,7 @@ use std::fmt;
 use std::collections::{HashMap, HashSet};
 #[cfg(any(target_os = "macos", test))]
 use tw_core::ProcRecord;
-use tw_core::{Snapshot, Usage};
+use tw_core::{OpenFiles, Snapshot, Usage};
 
 /// A failure to read the process list.
 #[derive(Debug)]
@@ -89,6 +91,18 @@ pub fn usage(pid: i32) -> Option<Usage> {
 /// What one process has used so far; None when it cannot be read.
 #[cfg(not(target_os = "macos"))]
 pub fn usage(_pid: i32) -> Option<Usage> {
+    None
+}
+
+/// The files a process is reading and its TCP connections; None when it cannot be read.
+#[cfg(target_os = "macos")]
+pub fn open_files(pid: i32) -> Option<OpenFiles> {
+    files::open_files(pid)
+}
+
+/// The files a process is reading and its TCP connections; None when it cannot be read.
+#[cfg(not(target_os = "macos"))]
+pub fn open_files(_pid: i32) -> Option<OpenFiles> {
     None
 }
 

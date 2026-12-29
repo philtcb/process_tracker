@@ -3,6 +3,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,7 +30,18 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         std::env::var("SUDO_UID").ok().as_deref(),
     );
     let has_git = |dir: &Path| dir.join(".git").exists();
-    let busy = InTerminal::start(&["sh", "-c", "sleep 60 & sleep 60 & while :; do :; done"]);
+    // Sparse, and read a byte at a time, so it is still being read when the test ends.
+    let large = std::env::temp_dir().join(format!("tw-cpu-{}", std::process::id()));
+    std::fs::File::create(&large)
+        .and_then(|file| file.set_len(1 << 30))
+        .expect("large file");
+    let large_inode = std::fs::metadata(&large).expect("large file").ino();
+    let busy = InTerminal::start(&[
+        "sh",
+        "-c",
+        r#"sleep 60 & sleep 60 & dd if="$0" of=/dev/null bs=1 2>/dev/null & while :; do :; done"#,
+        large.to_str().expect("path"),
+    ]);
     let idle = InTerminal::start(&["sleep", "60"]);
     let pids = [busy.pid, idle.pid];
     std::thread::sleep(Duration::from_secs(6));
@@ -40,6 +52,7 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         "cwd",
         "terminal names",
         "usage",
+        "open files",
         "select_jobs",
         "tracker",
         "steps",
@@ -48,6 +61,7 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     .map(|name| (name, Duration::ZERO, 0, 0));
     let mut processes = 0;
     let mut remembered = 0;
+    let mut large_reads = 0;
     let mut tracker = tw_core::Tracker::default();
     let mut step_tracker = tw_core::StepTracker::default();
     let start = thread_cpu_time();
@@ -70,6 +84,18 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
                 }
             }
         }
+        let before_open = thread_cpu_time();
+        let mut open_tried = 0;
+        let mut open_read = 0;
+        let mut saw_large = false;
+        for member in jobs.iter().flat_map(|job| &job.members) {
+            open_tried += 1;
+            if let Some(open) = tw_platform::open_files(member.pid) {
+                open_read += 1;
+                saw_large |= open.reading.iter().any(|f| f.inode == large_inode);
+            }
+        }
+        large_reads += u32::from(saw_large);
         let before_tracker = thread_cpu_time();
         let liveness = tracker.tick(
             Duration::from_secs(cycle.into()),
@@ -104,11 +130,8 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
         let snapshot_phases = [stats.list, stats.argv, stats.cwd, stats.tty]
             .map(|p| (Duration::from_nanos(p.cpu_ns), p.tried, p.succeeded));
         let cycle_phases = [
-            (
-                before_tracker - before_usage,
-                usage_tried,
-                usage.len() as u64,
-            ),
+            (before_open - before_usage, usage_tried, usage.len() as u64),
+            (before_tracker - before_open, open_tried, open_read),
             (before_usage - before_select, 0, 0),
             (before_steps - before_tracker, 0, 0),
             (before_lines - before_steps, 0, 0),
@@ -147,6 +170,8 @@ fn refresh_cycle_uses_under_one_percent_of_a_second() {
     println!("other: {:?}", total.saturating_sub(measured) / CYCLES);
     println!("average CPU per refresh cycle: {average:?}");
     assert_eq!(reads, 2 * CYCLES, "both jobs' usage read every cycle");
+    let _ = std::fs::remove_file(&large);
+    assert_eq!(large_reads, CYCLES, "the large file seen every cycle");
     // The budget is for the optimised build users run; a debug build only reports.
     // The owner's Mac is the final say (10 ms). Shared CI Macs vary up to 3x, so CI
     // fails only on a clearly abnormal number and otherwise warns.

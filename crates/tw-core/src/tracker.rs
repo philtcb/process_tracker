@@ -11,6 +11,8 @@ const WORKING_CPU_PERCENT: u128 = 1;
 pub struct Usage {
     /// Its own CPU time plus that of children it has already reaped.
     pub cpu_ns: u64,
+    /// Its own CPU time only.
+    pub own_cpu_ns: u64,
     pub bytes_written: u64,
 }
 
@@ -226,6 +228,7 @@ mod tests {
             |pid| {
                 usage.iter().find(|u| u.0 == pid).map(|u| Usage {
                     cpu_ns: u.1 * MS,
+                    own_cpu_ns: u.1 * MS,
                     bytes_written: u.2,
                 })
             },

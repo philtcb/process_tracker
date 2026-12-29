@@ -27,6 +27,25 @@ pub struct ProcRecord {
     pub stopped: bool,
 }
 
+/// A regular file a process has open for reading only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFile {
+    pub fd: i32,
+    /// Together with `inode`, says which file this is.
+    pub device: u32,
+    pub inode: u64,
+    pub position: u64,
+    pub size: u64,
+}
+
+/// What one process has open right now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenFiles {
+    pub reading: Vec<OpenFile>,
+    /// TCP connections in the established state.
+    pub tcp_connections: usize,
+}
+
 /// Every process on the machine plus the time the scan was taken.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {

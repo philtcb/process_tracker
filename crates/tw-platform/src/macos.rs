@@ -237,13 +237,13 @@ pub fn usage(pid: i32) -> Option<Usage> {
     if rc != 0 {
         return None;
     }
-    let ticks = info
-        .ri_user_time
-        .saturating_add(info.ri_system_time)
+    let own = info.ri_user_time.saturating_add(info.ri_system_time);
+    let total = own
         .saturating_add(info.ri_child_user_time)
         .saturating_add(info.ri_child_system_time);
     Some(Usage {
-        cpu_ns: ticks_to_ns(ticks),
+        cpu_ns: ticks_to_ns(total),
+        own_cpu_ns: ticks_to_ns(own),
         bytes_written: info.ri_diskio_byteswritten,
     })
 }
