@@ -296,6 +296,9 @@ fn to_line(line: StyledLine) -> Line<'static> {
                 Style::Green => SpanStyle::new().fg(Color::Green),
                 Style::Yellow => SpanStyle::new().fg(Color::Yellow),
                 Style::Live => SpanStyle::new().add_modifier(Modifier::SLOW_BLINK),
+                Style::LiveDim => {
+                    SpanStyle::new().add_modifier(Modifier::DIM | Modifier::SLOW_BLINK)
+                }
                 Style::Title(colour) => SpanStyle::new()
                     .fg(PALETTE[colour % PALETTE.len()])
                     .add_modifier(Modifier::BOLD),

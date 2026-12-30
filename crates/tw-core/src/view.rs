@@ -33,8 +33,10 @@ pub enum Style {
     Dim,
     Green,
     Yellow,
-    /// Blinking: the newest tick of an activity trace, so a flat trace still reads as live.
+    /// Blinking: the newest tick of a full activity trace, so an idle job still reads as live.
     Live,
+    /// Dim and blinking: the newest tick of a full trace when that second used no CPU.
+    LiveDim,
     /// Reverse video, bold.
     Reverse,
     /// A job's command name: bold, in the job's colour.
@@ -490,9 +492,14 @@ fn phase_label(phase: &Phase) -> String {
     }
 }
 
+/// The dim cell behind the sparkline and the progress bar.
+const BACKGROUND: char = '░';
+/// The sparkline level for a second with no CPU.
+const IDLE_TICK: char = '▁';
+
 /// The empty bar shown where a job has no measurable progress.
 fn no_progress() -> String {
-    "░".repeat(BAR_CELLS)
+    BACKGROUND.to_string().repeat(BAR_CELLS)
 }
 
 /// A progress bar and its percentage.
@@ -649,16 +656,29 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
             Style::Plain,
         )];
         if w_trace > 0 {
-            // Newest tick first, blinking, with older ticks moving right as they age.
-            let ticks: Vec<char> = doing[i].trace.chars().rev().collect();
-            if let Some((newest, older)) = ticks.split_first() {
-                rest.push(segment(newest.to_string(), Style::Live));
-                let older: String = older.iter().collect();
-                let empty = " ".repeat(w_trace.saturating_sub(ticks.len()));
-                rest.push(segment(format!("{older}{empty} "), Style::Plain));
-            } else {
-                rest.push(segment(" ".repeat(w_trace + 1), Style::Plain));
+            // Oldest tick on the left, filling rightwards over a dim background like the bar;
+            // a second with no CPU is background too. Once the trace is full, its newest
+            // (rightmost) cell blinks, so an idle job still reads as live.
+            let ticks: Vec<char> = doing[i].trace.chars().collect();
+            let full = ticks.len() >= w_trace;
+            for (n, &tick) in ticks.iter().enumerate() {
+                let idle = tick == IDLE_TICK;
+                let style = match (full && n + 1 == ticks.len(), idle) {
+                    (true, true) => Style::LiveDim,
+                    (true, false) => Style::Live,
+                    (false, true) => Style::Dim,
+                    (false, false) => Style::Plain,
+                };
+                let cell = if idle { BACKGROUND } else { tick };
+                rest.push(segment(cell.to_string(), style));
             }
+            let empty = BACKGROUND
+                .to_string()
+                .repeat(w_trace.saturating_sub(ticks.len()));
+            if !empty.is_empty() {
+                rest.push(segment(empty, Style::Dim));
+            }
+            rest.push(segment(" ", Style::Plain));
         }
         rest.push(segment(labels[i].clone(), liveness_style(states[i])));
         let mut tail = padded("", w_live - width(&labels[i]));
@@ -1274,10 +1294,35 @@ mod tests {
         assert_eq!(
             busy_rows(80),
             [
-                "cp big.iso  0:07  █▅▁        working   writing files  ▓▓▓▓░░░░░░ 45%  ttys003",
-                "make        0:09  ▁          quiet 3s                 ░░░░░░░░░░      ttys003",
+                "cp big.iso  0:07  ░▅█░░░░░░░ working   writing files  ▓▓▓▓░░░░░░ 45%  ttys003",
+                "make        0:09  ░░░░░░░░░░ quiet 3s                 ░░░░░░░░░░      ttys003",
             ]
         );
+    }
+
+    #[test]
+    fn only_a_full_traces_newest_cell_blinks() {
+        let styles_of = |trace: &str| {
+            let jobs = [job("a", 9, 1)];
+            let doing = [activity(trace, None, None)];
+            let view = TopView {
+                jobs: &jobs,
+                liveness: &[Liveness::Working],
+                activity: &doing,
+                ..Default::default()
+            };
+            let lines = top_lines(&view, 80, 10);
+            lines[1].iter().map(|s| s.style).collect::<Vec<_>>()
+        };
+        let blinking = |trace: &str| {
+            styles_of(trace)
+                .into_iter()
+                .filter(|s| matches!(s, Style::Live | Style::LiveDim))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(blinking("▂▂▂▂▂▂▂▂▂█"), [Style::Live]);
+        assert_eq!(blinking("▂▂▂▂▂▂▂▂▂▁"), [Style::LiveDim]);
+        assert!(blinking("▂▅█").is_empty());
     }
 
     #[test]

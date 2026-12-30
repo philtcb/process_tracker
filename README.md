@@ -19,9 +19,10 @@ In `tw top`:
 
 - **Each job** shows `working` (green), `quiet 47s` (dim), `paused` (yellow, stopped
   with Ctrl-Z) or `—` when it can't be measured, after a 10-second CPU sparkline:
-  one cell per second, newest on the left (blinking, so an idle job still reads as
-  alive), `▁` for no CPU up to `█` for one full CPU core. Each job title has its own
-  colour.
+  one cell per second, filling from left to right over a dim `░` background like the
+  progress bar, from `▂` for a little CPU up to `█` for one full CPU core (a second
+  with no CPU stays `░`). Once all 10 cells are filled, the newest, rightmost cell
+  blinks, so an idle job still reads as alive. Each job title has its own colour.
 - **Phase:** while working, what kind of work it is: `building clang ×6`,
   `downloading`, `writing files` or `computing`.
 - **Progress bar:** a job reading through a file of 1 MB or more (`cp`, `gzip`,
