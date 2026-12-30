@@ -18,13 +18,15 @@ the code is [`docs/how-it-works.md`](docs/how-it-works.md).
 In `tw top`:
 
 - **Each job** shows `working` (green), `quiet 47s` (dim), `paused` (yellow, stopped
-  with Ctrl-Z) or `—` when it can't be measured, after a 10-second CPU sparkline
-  (`▁▂▅█`). Each job title has its own colour.
+  with Ctrl-Z) or `—` when it can't be measured, after a 10-second CPU sparkline:
+  one cell per second, newest on the left (blinking, so an idle job still reads as
+  alive), `▁` for no CPU up to `█` for one full CPU core. Each job title has its own
+  colour.
 - **Phase:** while working, what kind of work it is: `building clang ×6`,
   `downloading`, `writing files` or `computing`.
 - **Progress bar:** a job reading through a file of 1 MB or more (`cp`, `gzip`,
-  `tar`, `dd`) shows `▓▓▓▓░░░░░░ 42%`. Nothing is guessed: other jobs show no bar,
-  and `rsync` shows none because it doesn't move its read position.
+  `tar`, `dd`) shows `▓▓▓▓░░░░░░ 42%`. Nothing is guessed: other jobs show an empty
+  `░░░░░░░░░░`, and so does `rsync`, because it doesn't move its read position.
 - **Under each job** are its steps, the commands it is running, joined by tree
   lines. Each step has a `▸ RUNNING` or `✓ DONE` badge and its duration. Identical
   steps are grouped (`c++ ×6`), and finished steps stay listed while `tw top` is open.

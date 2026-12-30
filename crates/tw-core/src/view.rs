@@ -33,6 +33,8 @@ pub enum Style {
     Dim,
     Green,
     Yellow,
+    /// Blinking: the newest tick of an activity trace, so a flat trace still reads as live.
+    Live,
     /// Reverse video, bold.
     Reverse,
     /// A job's command name: bold, in the job's colour.
@@ -488,6 +490,11 @@ fn phase_label(phase: &Phase) -> String {
     }
 }
 
+/// The empty bar shown where a job has no measurable progress.
+fn no_progress() -> String {
+    "░".repeat(BAR_CELLS)
+}
+
 /// A progress bar and its percentage.
 fn progress_bar(percent: u8) -> String {
     let done = (usize::from(percent) * BAR_CELLS / 100).min(BAR_CELLS);
@@ -604,7 +611,11 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
         .iter()
         .map(|p| width(p))
         .fold(widths.phase, usize::max);
-    let mut w_bar = bars.iter().map(|b| width(b)).fold(widths.bar, usize::max);
+    // The bar column is always there, so the row keeps its shape; jobs without progress show it empty.
+    let mut w_bar = bars
+        .iter()
+        .map(|b| width(b))
+        .fold(widths.bar.max(width(&no_progress())), usize::max);
     let widest = jobs.iter().map(|j| width(&j.title)).max().unwrap_or(0);
     let fixed = |w_trace: usize, w_phase: usize, w_bar: usize| {
         let extra = |w: usize, gap: usize| if w > 0 { w + gap } else { 0 };
@@ -638,17 +649,30 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
             Style::Plain,
         )];
         if w_trace > 0 {
-            // The newest tick stays in the same column while the trace fills.
-            let trace = &doing[i].trace;
-            let empty = " ".repeat(w_trace.saturating_sub(width(trace)));
-            rest.push(segment(format!("{empty}{trace} "), Style::Plain));
+            // Newest tick first, blinking, with older ticks moving right as they age.
+            let ticks: Vec<char> = doing[i].trace.chars().rev().collect();
+            if let Some((newest, older)) = ticks.split_first() {
+                rest.push(segment(newest.to_string(), Style::Live));
+                let older: String = older.iter().collect();
+                let empty = " ".repeat(w_trace.saturating_sub(ticks.len()));
+                rest.push(segment(format!("{older}{empty} "), Style::Plain));
+            } else {
+                rest.push(segment(" ".repeat(w_trace + 1), Style::Plain));
+            }
         }
         rest.push(segment(labels[i].clone(), liveness_style(states[i])));
         let mut tail = padded("", w_live - width(&labels[i]));
-        for (text, w) in [(&phases[i], w_phase), (&bars[i], w_bar)] {
-            if w > 0 {
-                tail.push_str(&gap);
-                tail.push_str(&padded(text, w));
+        if w_phase > 0 {
+            tail.push_str(&gap);
+            tail.push_str(&padded(&phases[i], w_phase));
+        }
+        if w_bar > 0 {
+            tail.push_str(&gap);
+            if bars[i].is_empty() {
+                rest.push(segment(std::mem::take(&mut tail), Style::Plain));
+                rest.push(segment(padded(&no_progress(), w_bar), Style::Dim));
+            } else {
+                tail.push_str(&padded(&bars[i], w_bar));
             }
         }
         rest.push(segment(format!("{tail}{gap}{}", job.tty), Style::Plain));
@@ -900,14 +924,18 @@ mod tests {
             lines[1],
             [
                 segment("npm install", Style::Title(0)),
-                segment(" · web-app  0:07  —  ttys003", Style::Plain),
+                segment(" · web-app  0:07  —  ", Style::Plain),
+                segment("░░░░░░░░░░", Style::Dim),
+                segment("  ttys003", Style::Plain),
             ]
         );
         assert_eq!(
             lines[2],
             [
                 segment("make", Style::Title(0)),
-                segment("                   0:09  —  ttys003", Style::Plain),
+                segment("                   0:09  —  ", Style::Plain),
+                segment("░░░░░░░░░░", Style::Dim),
+                segment("  ttys003", Style::Plain),
             ]
         );
         let cut = top_lines(
@@ -1083,8 +1111,8 @@ mod tests {
     fn wide_titles_keep_columns_aligned_and_are_not_split() {
         let jobs = [job("漢字漢字", 7, 1), job("abc", 7, 2)];
         let lines = text_lines(&jobs, &[], None, 80);
-        assert_eq!(lines[1], "漢字漢字  0:07  —  ttys003");
-        assert_eq!(lines[2], "abc       0:07  —  ttys003");
+        assert_eq!(lines[1], "漢字漢字  0:07  —  ░░░░░░░░░░  ttys003");
+        assert_eq!(lines[2], "abc       0:07  —  ░░░░░░░░░░  ttys003");
         // Seven columns for the title: the fourth character does not fit beside `…`.
         let cut = text_lines(&jobs, &[], None, 7 + 18);
         assert_eq!(cut[1], "漢字漢…  0:07  —  ttys003");
@@ -1133,8 +1161,14 @@ mod tests {
             80,
         );
         assert_eq!(lines[0], "tw top · 2 jobs · q to quit");
-        assert_eq!(lines[1], "npm install   0:07  working    ttys003");
-        assert_eq!(lines[2], "a.py         12:34  quiet 47s  ttys003");
+        assert_eq!(
+            lines[1],
+            "npm install   0:07  working    ░░░░░░░░░░  ttys003"
+        );
+        assert_eq!(
+            lines[2],
+            "a.py         12:34  quiet 47s  ░░░░░░░░░░  ttys003"
+        );
     }
 
     #[test]
@@ -1160,8 +1194,8 @@ mod tests {
     fn paused_and_unreadable_labels() {
         let jobs = [job("a", 6, 1), job("b", 7, 2)];
         let lines = text_lines(&jobs, &[Liveness::Paused, Liveness::Unknown], None, 80);
-        assert_eq!(lines[1], "a  0:06  paused  ttys003");
-        assert_eq!(lines[2], "b  0:07  —       ttys003");
+        assert_eq!(lines[1], "a  0:06  paused  ░░░░░░░░░░  ttys003");
+        assert_eq!(lines[2], "b  0:07  —       ░░░░░░░░░░  ttys003");
     }
 
     #[test]
@@ -1240,8 +1274,8 @@ mod tests {
         assert_eq!(
             busy_rows(80),
             [
-                "cp big.iso  0:07         ▁▅█ working   writing files  ▓▓▓▓░░░░░░ 45%  ttys003",
-                "make        0:09           ▁ quiet 3s                                 ttys003",
+                "cp big.iso  0:07  █▅▁        working   writing files  ▓▓▓▓░░░░░░ 45%  ttys003",
+                "make        0:09  ▁          quiet 3s                 ░░░░░░░░░░      ttys003",
             ]
         );
     }
@@ -1506,6 +1540,6 @@ mod tests {
             ..Default::default()
         };
         let row = text(&top_lines(&view, 80, 10)[1]);
-        assert_eq!(row, format!("a  0:09  —{}ttys003", " ".repeat(33)));
+        assert_eq!(row, "a  0:09  —                 ░░░░░░░░░░      ttys003");
     }
 }
