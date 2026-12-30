@@ -52,6 +52,24 @@ panel's command line hides every flag value as `•••`. A secret typed as a 
 word (`redis-cli AUTH secret`, `vault login secret`) or as the last part of a web
 address (a Slack webhook) can still show; see `BACKLOG.md`.
 
+## Download
+
+Each release has one program that runs on both Apple silicon and Intel Macs
+(macOS only). In Terminal:
+
+```sh
+curl -LO https://github.com/philtcb/process_tracker/releases/latest/download/tw-v0.1.0-macos-universal.tar.gz
+tar -xzf tw-v0.1.0-macos-universal.tar.gz
+sudo mv tw-v0.1.0-macos-universal/tw /usr/local/bin/
+tw top
+```
+
+The program isn't signed by Apple. Downloading it with `curl` as above avoids the
+"can't be opened" warning; if you downloaded it in a browser instead, run
+`xattr -d com.apple.quarantine tw` on it once.
+
+To build it yourself instead, follow the next section.
+
 ## Build and run
 
 Everything below runs in Terminal on your Mac.
@@ -139,3 +157,7 @@ cargo fmt --check
 | `STATE.md`, `BACKLOG.md`, `DECISIONS.md` | Where the project stands, open work, and why things are the way they are |
 
 `tw` never uses the network.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

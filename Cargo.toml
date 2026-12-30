@@ -5,3 +5,5 @@ members = ["crates/tw-core", "crates/tw-platform", "crates/tw"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/philtcb/process_tracker"
