@@ -17,6 +17,7 @@ the code is [`docs/how-it-works.md`](docs/how-it-works.md).
 
 In `tw top`:
 
+- **Column names:** a dim row under the title line names `CPU (10 s)`, `state`, `phase` and `progress`.
 - **Each job** shows `working` (green), `quiet 47s` (dim), `paused` (yellow, stopped
   with Ctrl-Z) or `—` when it can't be measured, after a 10-second CPU sparkline:
   one cell per second, filling from left to right over a dim `░` background like the

@@ -550,7 +550,20 @@ pub struct TopView<'a> {
     pub panel: Option<&'a Panel>,
 }
 
-/// The header of `tw top` and one row per job, or the empty message.
+/// The dim row naming columns, given each name's first cell and column width.
+fn column_names(columns: &[(&str, usize, usize)], max: usize) -> StyledLine {
+    let mut text = String::new();
+    for &(name, start, w) in columns {
+        let w = w.min(max.saturating_sub(start));
+        if w > 0 {
+            text.push_str(&" ".repeat(start.saturating_sub(width(&text))));
+            text.push_str(&truncate(name, w));
+        }
+    }
+    vec![segment(text, Style::Dim)]
+}
+
+/// The header of `tw top`, the column names and one row per job, or the empty message.
 fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
     let TopView {
         jobs,
@@ -594,7 +607,13 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
         .map(|i| liveness.get(i).copied().unwrap_or(Liveness::Unknown))
         .collect();
     let labels: Vec<String> = states.iter().map(|&s| liveness_label(s)).collect();
-    let w_live = labels.iter().map(|l| width(l)).max().unwrap_or(0);
+    // Never narrower than its column name, so the header row can say "state".
+    let w_live = labels
+        .iter()
+        .map(|l| width(l))
+        .max()
+        .unwrap_or(0)
+        .max(width("state"));
     let w_tty = jobs.iter().map(|j| width(&j.tty)).max().unwrap_or(0);
     let none = Activity::default();
     let doing: Vec<&Activity> = (0..jobs.len())
@@ -648,6 +667,17 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
     let gap = " ".repeat(COLUMN_GAP);
     let padded =
         |text: &str, w: usize| format!("{text}{}", " ".repeat(w.saturating_sub(width(text))));
+    let at_trace = w_title + w_time + COLUMN_GAP * 2;
+    let at_state = at_trace + if w_trace > 0 { w_trace + 1 } else { 0 };
+    let at_phase = at_state + w_live + COLUMN_GAP;
+    let at_bar = at_phase + if w_phase > 0 { w_phase + COLUMN_GAP } else { 0 };
+    let columns = [
+        ("CPU (10 s)", at_trace, w_trace),
+        ("state", at_state, w_live),
+        ("phase", at_phase, w_phase),
+        ("progress", at_bar, w_bar),
+    ];
+    lines.push(column_names(&columns, max));
     for (i, job) in jobs.iter().enumerate() {
         let title = truncate(&job.title, w_title);
         let pad = " ".repeat(w_title - width(&title));
@@ -706,7 +736,7 @@ fn job_lines(view: &TopView, max: usize) -> Vec<StyledLine> {
     lines
 }
 
-/// The lines `tw top` shows: a header, then each job's row, panel and tree, at most `height`.
+/// The lines `tw top` shows: the headers, then each job's row, panel and tree, at most `height`.
 pub fn top_lines(view: &TopView, width: usize, height: usize) -> Vec<StyledLine> {
     let TopView {
         jobs,
@@ -720,14 +750,22 @@ pub fn top_lines(view: &TopView, width: usize, height: usize) -> Vec<StyledLine>
     } = *view;
     let mut text = job_lines(view, width).into_iter();
     let mut lines: Vec<StyledLine> = text.next().into_iter().collect();
+    let names = (error.is_none() && !jobs.is_empty())
+        .then(|| text.next())
+        .flatten();
+    // A screen too short for the column names and a job keeps the job.
+    lines.extend(names.filter(|_| height > 2));
+    let head = lines.len();
     let selected = selected.filter(|&i| error.is_none() && i < jobs.len());
-    // The panel may take all that the header and its job's row leave, ahead of any tree.
+    // The panel may take all that the headers and its job's row leave, ahead of any tree.
     let panel: Option<(usize, Vec<StyledLine>)> = selected
         .zip(panel)
-        .map(|(i, p)| (i, panel_lines(p, width, height.saturating_sub(2))));
+        .map(|(i, p)| (i, panel_lines(p, width, height.saturating_sub(head + 1))));
     let panel_height = panel.as_ref().map_or(0, |(_, l)| l.len());
     // Jobs scrolled off the top so the picked job's row and panel are on screen.
-    let first = selected.map_or(0, |i| (i + 2 + panel_height).saturating_sub(height).min(i));
+    let first = selected.map_or(0, |i| {
+        (i + head + 1 + panel_height).saturating_sub(height).min(i)
+    });
     let rows: Vec<(Vec<Row>, (&str, &str))> = (0..jobs.len())
         .map(|i| {
             let colour = colour_of(colours, i);
@@ -751,7 +789,7 @@ pub fn top_lines(view: &TopView, width: usize, height: usize) -> Vec<StyledLine>
         .skip(first)
         .map(|(r, _)| r.iter().map(Row::height).sum())
         .collect();
-    let spare = height.saturating_sub(1 + jobs.len() - first + panel_height);
+    let spare = height.saturating_sub(head + jobs.len() - first + panel_height);
     let rooms = share_with_picked(&wanted, spare, selected.map(|i| i - first));
     let mut trees = rows.into_iter().enumerate().skip(first).zip(rooms);
     for line in text.skip(first) {
@@ -832,7 +870,7 @@ mod tests {
             80,
             height,
         );
-        lines.iter().skip(2).map(text).collect()
+        lines.iter().skip(3).map(text).collect()
     }
 
     fn running(steps: Vec<Step>) -> JobSteps {
@@ -916,7 +954,7 @@ mod tests {
             10,
         );
         assert_eq!(
-            lines[2],
+            lines[3],
             [
                 segment("└─ ", Style::Plain),
                 segment("▸ RUNNING", Style::Reverse),
@@ -941,19 +979,19 @@ mod tests {
             10,
         );
         assert_eq!(
-            lines[1],
+            lines[2],
             [
                 segment("npm install", Style::Title(0)),
-                segment(" · web-app  0:07  —  ", Style::Plain),
+                segment(" · web-app  0:07  —      ", Style::Plain),
                 segment("░░░░░░░░░░", Style::Dim),
                 segment("  ttys003", Style::Plain),
             ]
         );
         assert_eq!(
-            lines[2],
+            lines[3],
             [
                 segment("make", Style::Title(0)),
-                segment("                   0:09  —  ", Style::Plain),
+                segment("                   0:09  —      ", Style::Plain),
                 segment("░░░░░░░░░░", Style::Dim),
                 segment("  ttys003", Style::Plain),
             ]
@@ -967,10 +1005,10 @@ mod tests {
             10,
         );
         assert_eq!(
-            cut[1],
+            cut[2],
             [
-                segment("npm in…", Style::Title(0)),
-                segment("  0:07  —  ttys003", Style::Plain),
+                segment("np…", Style::Title(0)),
+                segment("  0:07  —      ttys003", Style::Plain),
             ]
         );
     }
@@ -1014,15 +1052,17 @@ mod tests {
             );
             lines.iter().map(text).collect()
         };
-        assert_eq!(screen(7).len(), 7);
-        let cut = screen(6);
-        assert_eq!(cut[2], "├─ ▸ RUNNING x (0:03)");
-        assert_eq!(cut[3], "└─ … 2 more steps");
-        assert!(cut[4].starts_with('b'));
-        assert_eq!(cut[5], "└─ ▸ RUNNING w (0:01)");
-        let none = screen(3);
-        assert!(none[1].starts_with('a') && none[2].starts_with('b'));
+        assert_eq!(screen(8).len(), 8);
+        let cut = screen(7);
+        assert_eq!(cut[3], "├─ ▸ RUNNING x (0:03)");
+        assert_eq!(cut[4], "└─ … 2 more steps");
+        assert!(cut[5].starts_with('b'));
+        assert_eq!(cut[6], "└─ ▸ RUNNING w (0:01)");
+        let none = screen(4);
+        assert!(none[2].starts_with('a') && none[3].starts_with('b'));
+        // Too short for the column names and a job: the job stays.
         assert_eq!(screen(2).len(), 2);
+        assert!(screen(2)[1].starts_with('a'));
     }
 
     #[test]
@@ -1045,9 +1085,9 @@ mod tests {
                 shown,
                 ..Default::default()
             };
-            let lines: Vec<String> = top_lines(&view, 80, 8).iter().map(text).collect();
+            let lines: Vec<String> = top_lines(&view, 80, 9).iter().map(text).collect();
             let mut counts = Vec::new();
-            for line in &lines[1..] {
+            for line in &lines[2..] {
                 match counts.last_mut() {
                     Some(n) if line.starts_with(['├', '└', '│']) => *n += 1,
                     _ => counts.push(0),
@@ -1080,7 +1120,7 @@ mod tests {
         };
         // The hidden rows reach the top level, so the count is a sibling of `a`.
         assert_eq!(
-            tree(steps(), 6),
+            tree(steps(), 7),
             [
                 "├─ ▸ RUNNING a (0:09)",
                 "│  └─ ▸ RUNNING b (0:08)",
@@ -1095,7 +1135,7 @@ mod tests {
         };
         // The shallowest hidden row is `e`, a sibling of `b`.
         assert_eq!(
-            tree(inner(), 7),
+            tree(inner(), 8),
             [
                 "└─ ▸ RUNNING a (0:09)",
                 "   ├─ ▸ RUNNING b (0:08)",
@@ -1131,15 +1171,15 @@ mod tests {
     fn wide_titles_keep_columns_aligned_and_are_not_split() {
         let jobs = [job("漢字漢字", 7, 1), job("abc", 7, 2)];
         let lines = text_lines(&jobs, &[], None, 80);
-        assert_eq!(lines[1], "漢字漢字  0:07  —  ░░░░░░░░░░  ttys003");
-        assert_eq!(lines[2], "abc       0:07  —  ░░░░░░░░░░  ttys003");
+        assert_eq!(lines[2], "漢字漢字  0:07  —      ░░░░░░░░░░  ttys003");
+        assert_eq!(lines[3], "abc       0:07  —      ░░░░░░░░░░  ttys003");
         // Seven columns for the title: the fourth character does not fit beside `…`.
-        let cut = text_lines(&jobs, &[], None, 7 + 18);
-        assert_eq!(cut[1], "漢字漢…  0:07  —  ttys003");
-        assert_eq!(cut[2], "abc      0:07  —  ttys003");
-        let odd = text_lines(&jobs, &[], None, 6 + 18);
-        assert_eq!(odd[1], "漢字…   0:07  —  ttys003");
-        assert_eq!(odd[2], "abc     0:07  —  ttys003");
+        let cut = text_lines(&jobs, &[], None, 7 + 22);
+        assert_eq!(cut[2], "漢字漢…  0:07  —      ttys003");
+        assert_eq!(cut[3], "abc      0:07  —      ttys003");
+        let odd = text_lines(&jobs, &[], None, 6 + 22);
+        assert_eq!(odd[2], "漢字…   0:07  —      ttys003");
+        assert_eq!(odd[3], "abc     0:07  —      ttys003");
         for max in 0..30 {
             for line in top_lines(
                 &TopView {
@@ -1182,11 +1222,11 @@ mod tests {
         );
         assert_eq!(lines[0], "tw top · 2 jobs · q to quit");
         assert_eq!(
-            lines[1],
+            lines[2],
             "npm install   0:07  working    ░░░░░░░░░░  ttys003"
         );
         assert_eq!(
-            lines[2],
+            lines[3],
             "a.py         12:34  quiet 47s  ░░░░░░░░░░  ttys003"
         );
     }
@@ -1202,7 +1242,7 @@ mod tests {
     #[test]
     fn narrow_width_cuts_the_title_and_never_panics() {
         let lines = text_lines(&[job("npm install · web-app", 7, 1)], &[], None, 25);
-        assert_eq!(lines[1], "npm in…  0:07  —  ttys003");
+        assert_eq!(lines[2], "np…  0:07  —      ttys003");
         for w in 0..30 {
             for l in text_lines(&[job("npm install · web-app", 7, 1)], &[], None, w) {
                 assert!(l.chars().count() <= w);
@@ -1214,15 +1254,15 @@ mod tests {
     fn paused_and_unreadable_labels() {
         let jobs = [job("a", 6, 1), job("b", 7, 2)];
         let lines = text_lines(&jobs, &[Liveness::Paused, Liveness::Unknown], None, 80);
-        assert_eq!(lines[1], "a  0:06  paused  ░░░░░░░░░░  ttys003");
-        assert_eq!(lines[2], "b  0:07  —       ░░░░░░░░░░  ttys003");
+        assert_eq!(lines[2], "a  0:06  paused  ░░░░░░░░░░  ttys003");
+        assert_eq!(lines[3], "b  0:07  —       ░░░░░░░░░░  ttys003");
     }
 
     #[test]
     fn rows_keep_the_given_order() {
         let lines = text_lines(&[job("old", 90, 1), job("new", 10, 2)], &[], None, 80);
-        assert!(lines[1].starts_with("old"));
-        assert!(lines[2].starts_with("new"));
+        assert!(lines[2].starts_with("old"));
+        assert!(lines[3].starts_with("new"));
     }
 
     #[test]
@@ -1286,7 +1326,7 @@ mod tests {
             ..Default::default()
         };
         let lines = top_lines(&view, width, 10);
-        lines.iter().skip(1).map(text).collect()
+        lines.iter().skip(2).map(text).collect()
     }
 
     #[test]
@@ -1312,7 +1352,7 @@ mod tests {
                 ..Default::default()
             };
             let lines = top_lines(&view, 80, 10);
-            lines[1].iter().map(|s| s.style).collect::<Vec<_>>()
+            lines[2].iter().map(|s| s.style).collect::<Vec<_>>()
         };
         let blinking = |trace: &str| {
             styles_of(trace)
@@ -1385,10 +1425,10 @@ mod tests {
             let found = lines[line].iter().find(|s| s.text.contains(word));
             found.map(|s| s.style)
         };
-        assert_eq!(style_of(1, "working"), Some(Style::Green));
-        assert_eq!(style_of(2, "quiet 3s"), Some(Style::Dim));
-        assert_eq!(style_of(3, "paused"), Some(Style::Yellow));
-        assert_eq!(style_of(4, "—"), Some(Style::Plain));
+        assert_eq!(style_of(2, "working"), Some(Style::Green));
+        assert_eq!(style_of(3, "quiet 3s"), Some(Style::Dim));
+        assert_eq!(style_of(4, "paused"), Some(Style::Yellow));
+        assert_eq!(style_of(5, "—"), Some(Style::Plain));
     }
 
     fn panel() -> Panel {
@@ -1422,26 +1462,26 @@ mod tests {
     #[test]
     fn the_panel_sits_between_its_row_and_steps() {
         let lines = panel_screen(30, 40);
-        assert!(lines[1].starts_with('a'));
-        assert_eq!(lines[2], format!("┌{}┐", "─".repeat(28)));
-        assert_eq!(lines[3], "│ Process  CPU 1% · pid 1    │");
-        assert_eq!(lines[4], "│ Command  make 漢字漢字漢…  │");
-        assert_eq!(lines[5], "│ CPU 5%                     │");
-        assert_eq!(lines[6], format!("└{}┘", "─".repeat(28)));
-        assert_eq!(lines[7], "├─ ▸ RUNNING x (0:03)");
+        assert!(lines[2].starts_with('a'));
+        assert_eq!(lines[3], format!("┌{}┐", "─".repeat(28)));
+        assert_eq!(lines[4], "│ Process  CPU 1% · pid 1    │");
+        assert_eq!(lines[5], "│ Command  make 漢字漢字漢…  │");
+        assert_eq!(lines[6], "│ CPU 5%                     │");
+        assert_eq!(lines[7], format!("└{}┘", "─".repeat(28)));
+        assert_eq!(lines[8], "├─ ▸ RUNNING x (0:03)");
     }
 
     #[test]
     fn steps_are_cut_before_the_panel_and_its_box_stays_closed() {
-        // Header, two rows and a five-line panel leave no room for steps.
-        let lines = panel_screen(30, 8);
-        assert_eq!(lines.len(), 8);
-        assert!(lines[6].starts_with('└') && lines[7].starts_with('b'));
-        let short = panel_screen(30, 5);
-        assert_eq!(short.len(), 5);
-        assert!(short[2].starts_with('┌') && short[4].starts_with('└'));
+        // Both headers, two rows and a five-line panel leave no room for steps.
+        let lines = panel_screen(30, 9);
+        assert_eq!(lines.len(), 9);
+        assert!(lines[7].starts_with('└') && lines[8].starts_with('b'));
+        let short = panel_screen(30, 6);
+        assert_eq!(short.len(), 6);
+        assert!(short[3].starts_with('┌') && short[5].starts_with('└'));
         // One line cannot hold a box.
-        assert!(panel_screen(30, 3)[2].starts_with('b'));
+        assert!(panel_screen(30, 4)[3].starts_with('b'));
         for w in 0..30 {
             for h in 0..12 {
                 let lines = panel_screen(w, h);
@@ -1479,8 +1519,8 @@ mod tests {
         };
         let lines = top_lines(&view, 80, 10);
         assert_eq!(text(&lines[0]), format!("tw top · 2 jobs · {KEYS}"));
-        assert!(lines[1].iter().all(|s| !s.selected));
-        assert!(lines[2]
+        assert!(lines[2].iter().all(|s| !s.selected));
+        assert!(lines[3]
             .iter()
             .all(|s| s.selected && s.style != Style::Reverse));
     }
@@ -1502,13 +1542,13 @@ mod tests {
             top_lines(&view, 30, height).iter().map(text).collect()
         };
         let firsts = |lines: Vec<String>| -> Vec<char> {
-            let rows = lines.iter().skip(1);
+            let rows = lines.iter().skip(2);
             rows.map(|l| l.chars().next().unwrap()).collect()
         };
-        assert_eq!(firsts(screen(0, None, 4)), ['a', 'b', 'c']);
-        assert_eq!(firsts(screen(5, None, 4)), ['d', 'e', 'f']);
+        assert_eq!(firsts(screen(0, None, 5)), ['a', 'b', 'c']);
+        assert_eq!(firsts(screen(5, None, 5)), ['d', 'e', 'f']);
         // The panel scrolls the list up as far as it needs, never past its own row.
-        let open = screen(5, Some(&panel), 8);
+        let open = screen(5, Some(&panel), 9);
         assert_eq!(firsts(open), ['e', 'f', '┌', '│', '│', '│', '└']);
         for (selected, name) in names.iter().enumerate() {
             for height in 2..20 {
@@ -1535,7 +1575,7 @@ mod tests {
             ..Default::default()
         };
         let lines: Vec<String> = top_lines(&view, 80, 10).iter().map(text).collect();
-        assert_eq!(lines[2..], ["└─ ▸ 5 steps (2 running)"]);
+        assert_eq!(lines[3..], ["└─ ▸ 5 steps (2 running)"]);
     }
 
     #[test]
@@ -1561,7 +1601,7 @@ mod tests {
             top_lines(&view, 80, height).iter().map(text).collect()
         };
         assert_eq!(
-            screen(10)[2..],
+            screen(10)[3..],
             [
                 "└─ make (1)",
                 "   ├─ sh (2)",
@@ -1569,7 +1609,7 @@ mod tests {
                 "   └─ ld (4)",
             ]
         );
-        assert_eq!(screen(4)[3], "   └─ … 3 more processes");
+        assert_eq!(screen(5)[4], "   └─ … 3 more processes");
     }
 
     #[test]
@@ -1584,7 +1624,75 @@ mod tests {
             widths,
             ..Default::default()
         };
-        let row = text(&top_lines(&view, 80, 10)[1]);
-        assert_eq!(row, "a  0:09  —                 ░░░░░░░░░░      ttys003");
+        let row = text(&top_lines(&view, 80, 10)[2]);
+        assert_eq!(
+            row,
+            "a  0:09  —                     ░░░░░░░░░░      ttys003"
+        );
+    }
+
+    #[test]
+    fn a_dim_row_names_the_columns() {
+        let jobs = [job("cp big.iso", 7, 1), job("make", 9, 2)];
+        let doing = [activity("▁▅█", Some(Phase::WritingFiles), Some(45))];
+        let view = TopView {
+            jobs: &jobs,
+            liveness: &[Liveness::Working, Liveness::Quiet(3)],
+            activity: &doing,
+            selected: Some(0),
+            ..Default::default()
+        };
+        let lines = top_lines(&view, 80, 10);
+        assert_eq!(
+            lines[1],
+            [segment(
+                "                  CPU (10 s) state     phase          progress",
+                Style::Dim
+            )]
+        );
+    }
+
+    #[test]
+    fn column_names_follow_the_columns_left_on_a_narrow_screen() {
+        let jobs = [job("cp big.iso", 7, 1), job("make", 9, 2)];
+        let doing = [activity("▁▅█", Some(Phase::WritingFiles), Some(45))];
+        let names = |width: usize| {
+            let view = TopView {
+                jobs: &jobs,
+                liveness: &[Liveness::Working, Liveness::Quiet(3)],
+                activity: &doing,
+                ..Default::default()
+            };
+            text(&top_lines(&view, width, 10)[1])
+        };
+        let rows = |width: usize| busy_rows(width)[0].chars().count();
+        let no_trace = rows(rows(80) - 1);
+        assert_eq!(
+            names(no_trace),
+            "                  state     phase          progress"
+        );
+        let no_bar = rows(no_trace - 1);
+        assert_eq!(names(no_bar), "                  state     phase");
+        assert_eq!(names(rows(no_bar - 1)), "                  state");
+        for width in 0..80 {
+            assert!(crate::format::width(&names(width)) <= width);
+        }
+    }
+
+    #[test]
+    fn the_state_column_is_never_narrower_than_its_name() {
+        let lines = text_lines(&[job("a", 6, 1)], &[], None, 80);
+        assert_eq!(lines[1], "         state  progress");
+    }
+
+    #[test]
+    fn column_names_are_absent_with_no_jobs_or_an_error() {
+        let jobs = [job("a", 9, 1)];
+        for lines in [
+            text_lines(&[], &[], None, 80),
+            text_lines(&jobs, &[], Some("boom"), 80),
+        ] {
+            assert!(lines.iter().all(|l| !l.contains("progress")));
+        }
     }
 }
