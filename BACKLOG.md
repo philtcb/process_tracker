@@ -73,35 +73,35 @@ When the window is too short and steps are cut inside a nested group, a `├─`
 ### B19 · tw top stays under 1% CPU on slower Macs
 On some GitHub Mac runners the optimised CPU test measured 9.3 ms per refresh against the 10 ms limit, with 7.6 ms spent reading every process's command line (477 processes); another runner measured 3.3 ms, the owner's Mac 6.44 ms. Read command lines and folders only for processes on a terminal, their descendants and their parents (designed earlier as `needs_details` / `snapshot_for_jobs`; `crates/tw-platform/src/macos.rs`), proving `tw ls` picks the same jobs either way.
 
-### B? · One-liners with bunched flags never show their code in a title
+### B20 · One-liners with bunched flags never show their code in a title
 `perl -lne 'print if /password=(\w+)/' log.txt` is titled `password=(\w+) log.txt`, and `perl -ne`, `ruby -ne` and `node -pe process.env.TOKEN` show their code text the same way, so a secret written in the code can reach the screen. They should show as `Perl one-liner`, `Ruby one-liner` or `Node one-liner`. The one-liner checks match only the exact flag (`-e`), not a bunch ending in it (`crates/tw-core/src/unwrap.rs`, `PERL_RULES`, `RUBY_RULES`, `NODE_RULES`).
 
-### B? · A web-address password with `/`, `?` or `#` in it never shows, even in part
+### B21 · A web-address password with `/`, `?` or `#` in it never shows, even in part
 `curl https://user:pa?ss@x.com` is titled `curl user:pa`, `curl https://user:pa/ss@x.com` is titled `curl ss@x.com`, and the plain word `curl user:pa/ss@host` is titled `curl ss@host`. The login is found only when the password has none of those characters (`without_login`, `crates/tw-core/src/unwrap.rs`).
 
-### B? · An idle job doesn't flash "working" when a helper and its own child exit together
+### B22 · An idle job doesn't flash "working" when a helper and its own child exit together
 When `make`'s `sh` and the `cc` it ran both exit between two refreshes, or a parent collects a finished child more than two refreshes later, the child's CPU reaches the job uncredited and `tw top` shows `working` for one tick (`exited_credits`, `crates/tw-core/src/tracker.rs`).
 
-### B? · `perl -lI lib x.pl` is titled after its script
+### B23 · `perl -lI lib x.pl` is titled after its script
 It is titled `lib x.pl`: `-l` and `-0` take only digits, but they are treated as taking the rest of a bunch, so the `I` after them is missed (`attached_letters`, `crates/tw-core/src/unwrap.rs`). Rare.
 
-### B? · A secret in the last part of a web address never shows in a title
+### B24 · A secret in the last part of a web address never shows in a title
 `curl https://hooks.slack.com/services/T0/B0/SECRETTOK` is titled `curl SECRETTOK` in `tw ls` and `tw top`, because a URL's title word is its last path part (`last_part`, `crates/tw-core/src/title.rs`). Webhook and signed-download URLs carry their token there.
 
-### B? · A password typed as a plain word never shows in a title or the details panel
+### B25 · A password typed as a plain word never shows in a title or the details panel
 `redis-cli AUTH secret`, `vault login secret`, `htpasswd -b file bob secret` and `sqlplus scott/secret` show the secret in the title, and the details panel repeats title words as they are (`subcommand`, `crates/tw-core/src/title.rs`; `masked_command`, `crates/tw-core/src/command.rs`).
 
-### B? · A rewritten process title followed by other words never shows a flag value
+### B26 · A rewritten process title followed by other words never shows a flag value
 When a process rewrites argv[0] into one spaced string but leaves other non-empty words after it (argv `["tool --token s3cret", "frag"]`), the title shows `tool --token s3cret frag`, and a `/usr/local/bin/tool …` form shows in the panel too (`split_rewritten`, `crates/tw-core/src/unwrap.rs`; `masked_command`, `crates/tw-core/src/command.rs`). How often real Mac processes do this is unknown.
 
-### B? · `deno eval` and `node --eval=` one-liners get a one-liner title
+### B27 · `deno eval` and `node --eval=` one-liners get a one-liner title
 `deno eval SECRETCODE` is titled with its code, and `node --eval=…` is read as a REPL, so its job is probably never listed (`classify`, `crates/tw-core/src/unwrap.rs`).
 
-### B? · The picked job's steps or raw tree always get some room in `tw top`
+### B28 · The picked job's steps or raw tree always get some room in `tw top`
 When job rows and the details panel fill the screen, pressing `space` or `t` on the picked job can show nothing (`share_with_picked`, `crates/tw-core/src/view.rs`).
 
-### B? · Uploads aren't labelled "downloading"
+### B29 · Uploads aren't labelled "downloading"
 `git push` and other uploads over TCP show the phase `downloading` (`phase_of`, `crates/tw-core/src/activity.rs`).
 
-### B? · The sparkline doesn't flicker at borderline window widths
+### B30 · The sparkline doesn't flicker at borderline window widths
 The time and state columns still change width between ticks, so at some window widths the sparkline appears and disappears (`job_lines`, `crates/tw-core/src/view.rs`).

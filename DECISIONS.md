@@ -75,3 +75,49 @@ then B11).
    (§10) last.
 [verified: the sections at `docs/DESIGN.md:403`, `:437`, `:467`, `:498`, `:533`; steps have no age
 check yet at `crates/tw-core/src/steps.rs:142`; the order is the owner's]
+
+### Colour per job title, not per project (owner, 2026-12-30)
+Each job title gets one of six colours, none red, in place of the per-project colour in
+`docs/DESIGN.md` §8.1 (`docs/DESIGN.md:456`).
+[verified: `crates/tw/src/top.rs:18`, `:37`; the choice is the owner's]
+
+### Job names are bold in the job's colour, step names the same colour unbolded; supersedes the cyan bold step names in "UI elements taken from the owner-chosen CLI-design article" (owner, 2026-12-30)
+[verified: `crates/tw/src/top.rs:302`, `:305`, `crates/tw-core/src/view.rs:460`; the choice is the owner's]
+
+### The progress bar shows only measured reading, never an estimate (owner, 2026-12-30)
+It needs a read-only file of at least 1,000,000 bytes whose position is above 0, below its size and
+rose within the last 3 ticks. A job without progress shows a dim empty bar `░░░░░░░░░░`.
+[verified: `crates/tw-core/src/activity.rs:10`, `:12`, `:167`, `crates/tw-platform/src/files.rs:221`,
+`crates/tw-core/src/view.rs:501`, `:693`; the empty bar is the owner's request]
+
+### The sparkline fills left to right, and its newest cell blinks once full (owner, 2026-12-30)
+One cell per second over a dim `░` background; a second with no CPU stays `░`. The rightmost cell
+blinks once the trace fills its width.
+[verified: `crates/tw-core/src/view.rs:662`; the behaviour is the owner's request]
+
+### Phase rules: the first match wins (owner, 2026-12-30)
+Building (at least two non-leader members using their own CPU), then downloading (a TCP connection
+on a member that used CPU or wrote), then writing files, then computing (the leader used at least
+half the CPU). A phase shows only while the job is working; liveness keeps total CPU. This differs
+from the wording of `docs/DESIGN.md` §7.3 (`docs/DESIGN.md:403`: several connections, busiest child).
+[verified: `crates/tw-core/src/activity.rs:54`, `:87`, `crates/tw-core/src/tracker.rs:165`; the
+owner approved the plan]
+That these rules fit better than the design wording is [assumed].
+
+### The details panel is the one place `tw` shows flags, with values hidden (owner, 2026-12-30)
+Flag names show, values show as `•••`, URLs as `scheme://host/•••`. Other words show only if the
+job's title is made from them or they are a file name with an extension.
+[verified: `crates/tw-core/src/command.rs:10`, `:86`, `:115`, `crates/tw-core/src/panel.rs:207`; the
+owner approved the plan]
+
+### Esc still quits with the panel open; Enter opens and closes the panel (owner, 2026-12-30)
+[verified: `crates/tw/src/top.rs:92`, `:190`]
+
+### Launch the current `tw` today; title-secret items wait in the backlog; supersedes the "title-secret items first" next step in `STATE.md` (owner, 2026-12-30)
+The owner said in chat: "Put those secret fixes into a backlog. Let's launch this tool today."
+`tw ls` and `tw top` launch as they are. B21, B24, B25, B26 and B27 stay in `BACKLOG.md` and are not
+first in line. Functional features then follow the order in "Order of remaining work" above, daemon
+adapters last.
+[verified: the two commands at `crates/tw/src/main.rs:13`, `:14`; the open items at `BACKLOG.md:79`,
+`:88`, `:91`, `:94`, `:97`; the order at `DECISIONS.md:71`; the launch and its timing are the
+owner's choice]

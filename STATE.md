@@ -1,15 +1,14 @@
 # process_tracker — State
 
 ## Now
-- The focus is finishing what `tw` does: approved, not started. It covers the steps 5-second rule (B11, `crates/tw-core/src/steps.rs:142`), title fixes, and `tw top` robustness and cost.
-- Cyan step names (`crates/tw/src/top.rs:89`) and a real build with steps showing are not yet tried by hand on the owner's Mac.
+- The current `tw ls` and `tw top` are being launched (`crates/tw/src/main.rs:13`, `:14`).
 
 ## Landed
-- `tw ls` lists terminal jobs by process group once 5 seconds old (`crates/tw-core/src/select.rs:10`, `:198`).
-- `tw top` refreshes every second; q, Esc or Ctrl-C quits (`crates/tw/src/top.rs:12`, `:34`).
-- Jobs show liveness such as working or quiet (`crates/tw-core/src/view.rs:60`).
-- `tw top` shows child steps, grouped with tree lines (`crates/tw-core/src/view.rs:199`).
-- Terminal names are cached, keeping refreshes cheap (`crates/tw-platform/src/macos.rs:24`).
+- `tw ls` lists terminal jobs, and `tw top` shows their child steps, once 5 seconds old (`crates/tw-core/src/select.rs:10`, `crates/tw-core/src/steps.rs:147`).
+- Titles hide one-liner code, flag values and attached URL logins (`crates/tw-core/src/unwrap.rs:32`, `:552`); `tw top` refuses a non-terminal (`crates/tw/src/top.rs:161`).
+- Each job title has its own colour (`crates/tw/src/top.rs:37`); rows show phase, CPU sparkline and real read progress (`crates/tw-core/src/activity.rs:87`, `:167`, `crates/tw-core/src/view.rs:662`).
+- `tw top` picks, folds and shows a raw tree (`crates/tw/src/top.rs:92`); its details panel masks command lines (`crates/tw-core/src/command.rs:10`).
+- Cheap refreshes: command lines are read only near terminals (`crates/tw-platform/src/lib.rs:135`).
 
 ## Next
-- Finish what `tw` does, then visuals, then functional features with daemon adapters last.
+- Launch the current tool today; then functional features in `DECISIONS.md` order; title-secret items stay in `BACKLOG.md` (B21, B24–B27).
