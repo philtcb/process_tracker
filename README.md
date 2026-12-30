@@ -17,16 +17,39 @@ the code is [`docs/how-it-works.md`](docs/how-it-works.md).
 
 In `tw top`:
 
-- **Each job** shows `working`, `quiet 47s`, `paused` (stopped with Ctrl-Z) or `—`
-  when it can't be measured.
+- **Each job** shows `working` (green), `quiet 47s` (dim), `paused` (yellow, stopped
+  with Ctrl-Z) or `—` when it can't be measured, after a 10-second CPU sparkline:
+  one cell per second, filling from left to right over a dim `░` background like the
+  progress bar, from `▂` for a little CPU up to `█` for one full CPU core (a second
+  with no CPU stays `░`). Once all 10 cells are filled, the newest, rightmost cell
+  blinks, so an idle job still reads as alive. Each job title has its own colour.
+- **Phase:** while working, what kind of work it is: `building clang ×6`,
+  `downloading`, `writing files` or `computing`.
+- **Progress bar:** a job reading through a file of 1 MB or more (`cp`, `gzip`,
+  `tar`, `dd`) shows `▓▓▓▓░░░░░░ 42%`. Nothing is guessed: other jobs show an empty
+  `░░░░░░░░░░`, and so does `rsync`, because it doesn't move its read position.
 - **Under each job** are its steps, the commands it is running, joined by tree
   lines. Each step has a `▸ RUNNING` or `✓ DONE` badge and its duration. Identical
   steps are grouped (`c++ ×6`), and finished steps stay listed while `tw top` is open.
+  Steps show once they are 5 seconds old.
+
+Keys in `tw top`:
+
+| Key | What it does |
+|---|---|
+| `↑` `↓` (or `k` `j`) | Pick a job |
+| `space` | Fold or unfold the picked job's steps |
+| `t` | Switch the picked job between its steps and its raw process tree (names and pids) |
+| `enter` | Open or close a details panel: CPU, memory, threads, a masked command line, and what its phase is doing (folder being written, connections, busy children) |
+| `q`, `Esc`, `Ctrl-C` | Quit |
 
 **Never listed:** editors, pagers, shells and other interactive programs (`vim`,
 `less`, `top`, `python3` at its prompt, `tmux`, `ssh`), and `tw` itself.
-**Titles never show flags** or the word after a flag, so passwords and tokens
-typed on the command line stay off the screen.
+**Titles never show flags,** the word after a flag, logins in web addresses, or
+one-liner code, which keeps most passwords and tokens off the screen. The details
+panel's command line hides every flag value as `•••`. A secret typed as a plain
+word (`redis-cli AUTH secret`, `vault login secret`) or as the last part of a web
+address (a Slack webhook) can still show; see `BACKLOG.md`.
 
 ## Build and run
 

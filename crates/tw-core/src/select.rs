@@ -4,10 +4,10 @@ use std::path::Path;
 use crate::ignore::{is_editor_or_pager, is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
 use crate::title::{project_name, title};
-use crate::unwrap::{is_interactive_shell, program_name, unwrap, Command};
+use crate::unwrap::{is_interactive_shell, program_name, split_rewritten, unwrap, Command};
 
-/// Jobs younger than this are not listed.
-const MIN_AGE_SECS: i64 = 5;
+/// Jobs and steps younger than this are not listed.
+pub(crate) const MIN_AGE_SECS: i64 = 5;
 /// A group this close to its parent shell's start is a shell startup helper.
 const HELPER_WINDOW_SECS: i64 = 1;
 
@@ -37,6 +37,7 @@ pub struct JobKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Member {
     pub pid: i32,
+    pub ppid: i32,
     pub pgid: i32,
     pub start_secs: i64,
     pub stopped: bool,
@@ -115,11 +116,22 @@ impl<'a> Tree<'a> {
 }
 
 fn is_shell(p: &ProcRecord) -> bool {
-    let name = match p.argv.first() {
+    let name = match split_rewritten(&p.argv).first() {
         Some(a) => program_name(a),
         None => program_name(&p.comm),
     };
     SHELL_NAMES.contains(&name.as_str())
+}
+
+/// The oldest descendant that speaks for a leader whose argv is unreadable.
+pub(crate) fn stand_in<'a>(leader: &ProcRecord, tree: &Tree<'a>) -> Option<&'a ProcRecord> {
+    if !leader.argv.is_empty() {
+        return None;
+    }
+    tree.descendants(leader.pid)
+        .into_iter()
+        .filter(|d| d.comm != leader.comm)
+        .min_by_key(|d| (d.start_secs, d.pid))
 }
 
 /// The command a leader really runs, looking at descendants if its argv is unreadable.
@@ -127,13 +139,7 @@ fn real_command(leader: &ProcRecord, tree: &Tree) -> Command {
     if !leader.argv.is_empty() {
         return unwrap(&leader.argv);
     }
-    let mut below: Vec<&ProcRecord> = tree
-        .descendants(leader.pid)
-        .into_iter()
-        .filter(|d| d.comm != leader.comm)
-        .collect();
-    below.sort_by_key(|d| (d.start_secs, d.pid));
-    match below.first() {
+    match stand_in(leader, tree) {
         Some(d) if !d.argv.is_empty() => unwrap(&d.argv),
         Some(d) if is_ignored(&d.comm) || SHELL_NAMES.contains(&d.comm.as_str()) => Command::Repl,
         Some(d) => Command::Plain {
@@ -165,6 +171,7 @@ fn job_members(
     while let Some(p) = stack.pop() {
         members.push(Member {
             pid: p.pid,
+            ppid: p.ppid,
             pgid: p.pgid,
             start_secs: p.start_secs,
             stopped: p.stopped,
@@ -221,9 +228,10 @@ pub fn select_jobs(
             continue;
         }
 
-        // Step 5: shell startup helpers.
+        // Step 5: shell startup helpers; a stopped group is one the user paused.
         let foreground = leader.tty.is_some() && leader.pgid == leader.tpgid;
-        if !foreground {
+        let stopped = members.iter().all(|m| m.stopped);
+        if !foreground && !stopped {
             if let Some(parent) = tree.by_pid.get(&leader.ppid) {
                 if is_shell(parent) && leader.start_secs - parent.start_secs <= HELPER_WINDOW_SECS {
                     continue;
@@ -246,7 +254,7 @@ pub fn select_jobs(
         // An editor or pager anywhere in the group means the group is interactive.
         let has_editor = members.iter().any(|m| {
             is_editor_or_pager(&m.comm)
-                || m.argv
+                || split_rewritten(&m.argv)
                     .first()
                     .is_some_and(|a| is_editor_or_pager(&program_name(a)))
         });
@@ -394,6 +402,22 @@ mod tests {
         let jobs = run(vec![shell(), helper, bg]);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].pid, 21);
+    }
+
+    #[test]
+    fn a_stopped_job_in_a_new_shell_is_not_a_helper() {
+        let mut paused = proc(20, 10, 20, 1, "sleep 400", "sleep");
+        paused.tpgid = 10;
+        paused.stopped = true;
+        assert_eq!(run(vec![shell(), paused]).len(), 1);
+    }
+
+    #[test]
+    fn a_rewritten_title_names_only_the_subcommand() {
+        let argv = ["npm publish --otp 123456", "", ""].map(String::from);
+        assert_eq!(title(&unwrap(&argv), None), "npm publish");
+        let argv = ["npm install @scope/pkg".to_string()];
+        assert_eq!(title(&unwrap(&argv), None), "npm install");
     }
 
     #[test]

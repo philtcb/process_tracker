@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::unwrap::Command;
+use crate::unwrap::{without_login, Command};
 
 /// Script stems that say nothing without their folder.
 const GENERIC_STEMS: &[&str] = &["index", "main", "app", "server", "run", "start", "cli"];
@@ -41,15 +41,18 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
     let mut words = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        let arg = args[i].as_str();
+        let raw = args[i].as_str();
+        let arg = without_login(raw);
         i += 1;
-        if arg.starts_with('-') {
+        if raw.starts_with('-') {
             let takes_next = args.get(i).is_some_and(|next| !next.starts_with('-'));
-            if !arg.contains('=') && takes_next {
+            // A flag with `=` or a login in it already carries its value.
+            if !raw.contains('=') && arg == raw && takes_next {
                 i += 1;
             }
             continue;
         }
+        let arg = arg.as_ref();
         match arg_kind(arg) {
             ArgKind::Other => {}
             ArgKind::Path | ArgKind::Url => {
@@ -60,9 +63,10 @@ pub fn subcommand(args: &[String]) -> Vec<String> {
             }
             ArgKind::Word => {
                 words.push(arg.to_string());
-                if let Some(next) = args.get(i) {
-                    if matches!(arg_kind(next), ArgKind::Word) {
-                        words.push(next.clone());
+                let next = args.get(i).filter(|next| !next.starts_with('-'));
+                if let Some(next) = next.map(|next| without_login(next)) {
+                    if matches!(arg_kind(&next), ArgKind::Word) {
+                        words.push(next.into_owned());
                     }
                 }
                 return words;
@@ -151,6 +155,34 @@ mod tests {
         let cases = [
             ("curl -s -u admin:hunter2 https://api.x.com/v1", "curl v1"),
             ("curl -fsSL -u user:token https://x.com/a.zip", "curl a.zip"),
+        ];
+        for (line, expected) in cases {
+            let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
+            assert_eq!(title(&unwrap(&argv), None), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn logins_are_never_shown() {
+        let cases = [
+            ("curl https://user:pass@x.com", "curl x.com"),
+            ("curl https://user:pass@x.com/file", "curl file"),
+            ("curl user:pass@host", "curl host"),
+            ("curl user:p!ss@host", "curl host"),
+            ("git push user:pass@host", "git push host"),
+            ("deno run https://user:pass@x.com/main.ts", "x.com/main.ts"),
+            ("deno run https://user:pass@x.com", "x.com"),
+            ("deno run https://TOKEN@x.com/main.ts", "x.com/main.ts"),
+            ("bun run https://TOKEN@x.com/build.ts", "build.ts"),
+            ("deno run https://TOKEN@x.com", "x.com"),
+            ("npm install react@18", "npm install react@18"),
+            ("curl -uadmin:P@ssw0rd https://x.com/file", "curl file"),
+            (
+                "curl --proxy=bob:pw@proxy:8080 https://x.com/file",
+                "curl file",
+            ),
+            ("docker login --password=a:b@c", "docker login"),
+            ("git push --repo=a:b@host", "git push"),
         ];
         for (line, expected) in cases {
             let argv: Vec<String> = line.split_whitespace().map(String::from).collect();

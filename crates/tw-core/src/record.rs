@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// Device number the kernel reports for "no controlling terminal".
@@ -25,6 +26,46 @@ pub struct ProcRecord {
     pub cwd: Option<PathBuf>,
     /// Suspended by a stop signal such as Ctrl-Z.
     pub stopped: bool,
+}
+
+/// A regular file a process has open for reading only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFile {
+    pub fd: i32,
+    /// Together with `inode`, says which file this is.
+    pub device: u32,
+    pub inode: u64,
+    pub position: u64,
+    pub size: u64,
+}
+
+/// What one process has open right now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenFiles {
+    pub reading: Vec<OpenFile>,
+    /// TCP connections in the established state.
+    pub tcp_connections: usize,
+}
+
+/// One TCP connection of a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcpPeer {
+    /// Tells one socket from another when processes share it.
+    pub socket: u64,
+    /// The other end of the connection.
+    pub address: SocketAddr,
+    pub state: &'static str,
+}
+
+/// What only the details panel needs to know about one process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcDetails {
+    /// Resident memory in bytes.
+    pub memory: u64,
+    pub threads: u32,
+    /// Regular files open for writing.
+    pub writing: Vec<PathBuf>,
+    pub peers: Vec<TcpPeer>,
 }
 
 /// Every process on the machine plus the time the scan was taken.

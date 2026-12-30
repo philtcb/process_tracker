@@ -1,4 +1,24 @@
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
 use crate::select::Job;
+
+/// How many terminal columns text takes, measured one visible character at a time.
+pub(crate) fn width(text: &str) -> usize {
+    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+}
+
+/// The longest start of text that fits in `max` columns without splitting a character.
+pub(crate) fn fitting(text: &str, max: usize) -> &str {
+    let mut used = 0;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        used += grapheme.width();
+        if used > max {
+            return &text[..start];
+        }
+    }
+    text
+}
 
 /// Formats seconds as `m:ss` or `h:mm:ss`.
 pub fn format_elapsed(secs: i64) -> String {
@@ -41,11 +61,11 @@ pub fn render_jobs(jobs: &[Job]) -> String {
             )
         })
         .collect();
-    let w_title = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+    let w_title = rows.iter().map(|r| width(r.0)).max().unwrap_or(0);
     let w_time = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
     let mut out = String::new();
     for (title, time, tty) in rows {
-        let pad = " ".repeat(w_title - title.chars().count());
+        let pad = " ".repeat(w_title - width(title));
         out.push_str(&format!("{title}{pad}  {time:>w_time$}  {tty}\n"));
     }
     out
@@ -92,5 +112,21 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], "npm install · web-app   0:07  ttys003");
         assert_eq!(lines[1], "a.py                   12:34  ttys003");
+        // Six columns each: two CJK characters take four, and the emoji family takes two.
+        let out = render_jobs(&[job("漢字.sh", 7), job("👨‍👩‍👧 .py", 7), job("abcd.sh", 7)]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "漢字.sh  0:07  ttys003");
+        assert_eq!(lines[1], "👨‍👩‍👧 .py   0:07  ttys003");
+        assert_eq!(lines[2], "abcd.sh  0:07  ttys003");
+    }
+
+    #[test]
+    fn widths_count_columns_and_cuts_keep_characters_whole() {
+        assert_eq!(width("a漢한"), 5);
+        assert_eq!(width("👨‍👩‍👧"), 2);
+        assert_eq!(fitting("a漢b", 2), "a");
+        assert_eq!(fitting("a👨‍👩‍👧b", 2), "a");
+        assert_eq!(fitting("e\u{301}x", 1), "e\u{301}");
+        assert_eq!(fitting("漢", 0), "");
     }
 }

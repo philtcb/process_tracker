@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ignore::{is_ignored, is_tw_top};
 use crate::record::{ProcRecord, Snapshot};
-use crate::select::{Job, JobKey, Tree};
+use crate::select::{stand_in, Job, JobKey, Tree, MIN_AGE_SECS};
 use crate::title::title;
-use crate::unwrap::{program_name, strip_wrappers, unwrap, Command};
+use crate::unwrap::{program_name, split_rewritten, strip_wrappers, unwrap, Command};
 
 /// Shells that only glue other commands together.
 const PLAIN_SHELLS: &[&str] = &["sh", "bash", "zsh"];
@@ -75,8 +75,9 @@ struct Running {
 
 /// Reads a process's argv, falling back to its short name when argv is unreadable.
 fn running(p: &ProcRecord) -> Running {
-    let (command, name) = match strip_wrappers(&p.argv).first() {
-        Some(first) => (unwrap(&p.argv), program_name(first)),
+    let argv = split_rewritten(&p.argv);
+    let (command, name) = match strip_wrappers(&argv).first() {
+        Some(first) => (unwrap(&argv), program_name(first)),
         None => {
             let command = Command::Plain {
                 program: p.comm.clone(),
@@ -113,6 +114,9 @@ fn is_hidden(command: &Command) -> bool {
 fn job_steps(tree: &Tree, now_secs: i64, job: &Job) -> Vec<Step> {
     let leader = tree.by_pid.get(&job.pid).copied();
     let job_program = leader.map(|p| running(p).program);
+    let titled_program = leader
+        .and_then(|p| stand_in(p, tree))
+        .map(|p| running(p).program);
     let job_cwd = leader.and_then(|p| {
         p.cwd
             .as_deref()
@@ -138,8 +142,10 @@ fn job_steps(tree: &Tree, now_secs: i64, job: &Job) -> Vec<Step> {
             .flatten();
         let found = running(p);
         let repeats = job_program.as_ref() == Some(&found.program)
+            || titled_program.as_ref() == Some(&found.program)
             || parent.is_some_and(|i| steps[i].program == found.program);
-        if found.glue || repeats || is_hidden(&found.command) {
+        let young = now_secs - p.start_secs < MIN_AGE_SECS;
+        if young || found.glue || repeats || is_hidden(&found.command) {
             nearest.insert(p.pid, parent);
             continue;
         }
@@ -173,6 +179,49 @@ pub fn build_steps(snapshot: &Snapshot, jobs: &[Job]) -> Vec<Vec<Step>> {
     jobs.iter()
         .map(|job| job_steps(&tree, snapshot.now_secs, job))
         .collect()
+}
+
+/// One process of a job in its raw tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeProcess {
+    /// How many of the job's processes are above it.
+    pub depth: usize,
+    /// The kernel's name for it, never its arguments.
+    pub name: String,
+    pub pid: i32,
+}
+
+/// Every process of a job, each followed by its children, oldest first.
+pub fn process_tree(snapshot: &Snapshot, job: &Job) -> Vec<TreeProcess> {
+    let inside: HashSet<i32> = job.members.iter().map(|m| m.pid).collect();
+    let mut procs: Vec<&ProcRecord> = snapshot
+        .procs
+        .iter()
+        .filter(|p| inside.contains(&p.pid))
+        .collect();
+    procs.sort_by_key(|p| (p.start_secs, p.pid));
+    let mut children: HashMap<i32, Vec<&ProcRecord>> = HashMap::new();
+    let mut stack: Vec<(usize, &ProcRecord)> = Vec::new();
+    for &p in &procs {
+        if p.ppid != p.pid && inside.contains(&p.ppid) {
+            children.entry(p.ppid).or_default().push(p);
+        } else {
+            stack.push((0, p));
+        }
+    }
+    stack.reverse();
+    let mut tree = Vec::new();
+    while let Some((depth, p)) = stack.pop() {
+        tree.push(TreeProcess {
+            depth,
+            name: p.comm.clone(),
+            pid: p.pid,
+        });
+        // Taken out, so a loop of parents cannot repeat.
+        let below = children.remove(&p.pid).unwrap_or_default();
+        stack.extend(below.into_iter().rev().map(|c| (depth + 1, c)));
+    }
+    tree
 }
 
 /// A process identity that a reused pid does not share.
@@ -225,7 +274,18 @@ pub struct StepTracker {
 
 impl StepTracker {
     /// Takes each job's running steps and adds its finished ones, forgetting jobs no longer listed.
-    pub fn tick(&mut self, now_secs: i64, jobs: &[Job], steps: Vec<Vec<Step>>) -> Vec<JobSteps> {
+    pub fn tick(
+        &mut self,
+        snapshot: &Snapshot,
+        jobs: &[Job],
+        steps: Vec<Vec<Step>>,
+    ) -> Vec<JobSteps> {
+        let now_secs = snapshot.now_secs;
+        let alive: HashSet<ProcId> = snapshot
+            .procs
+            .iter()
+            .map(|p| (p.pid, p.start_secs))
+            .collect();
         let mut previous = std::mem::take(&mut self.jobs);
         jobs.iter()
             .zip(steps)
@@ -248,14 +308,12 @@ impl StepTracker {
 
                 let listed: HashSet<ProcId> =
                     running.iter().map(|s| (s.pid, s.start_secs)).collect();
-                let alive: HashSet<ProcId> =
-                    job.members.iter().map(|m| (m.pid, m.start_secs)).collect();
                 for (id, (step, last_seen)) in std::mem::take(&mut memory.seen) {
                     if listed.contains(&id) {
                         continue;
                     }
                     if alive.contains(&id) {
-                        // Still running but not shown, so it has not finished yet.
+                        // Still running, in the job or not, so it has not finished yet.
                         memory.seen.insert(id, (step, now_secs));
                     } else {
                         memory.finish(step, last_seen, now_secs);
@@ -307,17 +365,21 @@ mod tests {
         }
     }
 
-    fn scan(now_secs: i64, job: &str, below: &[ProcRecord]) -> (Vec<Job>, Vec<Vec<Step>>) {
+    fn scan(
+        now_secs: i64,
+        job: &str,
+        below: &[ProcRecord],
+    ) -> (Snapshot, Vec<Job>, Vec<Vec<Step>>) {
         let mut procs = vec![proc(10, 1, 0, "-zsh", "zsh"), proc(20, 10, 900, job, "job")];
         procs.extend_from_slice(below);
         let snapshot = Snapshot { procs, now_secs };
         let jobs = select_jobs(&snapshot, 501, &|_| false);
         let steps = build_steps(&snapshot, &jobs);
-        (jobs, steps)
+        (snapshot, jobs, steps)
     }
 
     fn steps(job: &str, below: &[ProcRecord]) -> Vec<Step> {
-        scan(1000, job, below).1.remove(0)
+        scan(1000, job, below).2.remove(0)
     }
 
     /// Each step as `(pid, parent, title)`.
@@ -329,22 +391,32 @@ mod tests {
     }
 
     #[test]
-    fn a_new_child_is_a_step_at_once_and_ignored_ones_are_not() {
+    fn ignored_children_are_not_steps() {
         let found = steps(
             "git clone x",
             &[
-                proc(21, 20, 1000, "ssh host", "ssh"),
-                proc(
-                    22,
-                    20,
-                    1000,
-                    "git-remote-https -v origin",
-                    "git-remote-http",
-                ),
+                proc(21, 20, 995, "ssh host", "ssh"),
+                proc(22, 20, 995, "git-remote-https -v origin", "git-remote-http"),
             ],
         );
         assert_eq!(shape(&found), [(22, None, "git-remote-https")]);
-        assert_eq!(found[0].elapsed_secs, 0);
+        assert_eq!(found[0].elapsed_secs, 5);
+    }
+
+    #[test]
+    fn a_young_step_is_hidden_and_passes_its_children_up() {
+        let found = steps(
+            "make",
+            &[
+                proc(21, 20, 900, "node gyp.js", "node"),
+                proc(22, 21, 996, "python3 gen.py", "Python"),
+                proc(23, 22, 900, "cc a.c", "cc"),
+            ],
+        );
+        assert_eq!(
+            shape(&found),
+            [(21, None, "gyp.js"), (23, Some(21), "cc a.c")]
+        );
     }
 
     #[test]
@@ -389,6 +461,26 @@ mod tests {
     }
 
     #[test]
+    fn the_command_that_titles_a_sudo_job_is_not_also_a_step() {
+        let found = |below: &[ProcRecord]| {
+            let mut procs = vec![proc(10, 1, 0, "-zsh", "zsh"), proc(20, 10, 900, "", "sudo")];
+            procs.extend_from_slice(below);
+            let snapshot = Snapshot {
+                procs,
+                now_secs: 1000,
+            };
+            let jobs = select_jobs(&snapshot, 501, &|_| false);
+            build_steps(&snapshot, &jobs).remove(0)
+        };
+        let sleep = proc(21, 20, 900, "sleep 300", "sleep");
+        assert!(found(std::slice::from_ref(&sleep)).is_empty());
+        let cat = proc(22, 10, 900, "cat", "cat");
+        assert_eq!(shape(&found(&[sleep, cat])), [(22, None, "cat")]);
+        let hidden = [proc(21, 20, 900, "", "installer")];
+        assert!(found(&hidden).is_empty());
+    }
+
+    #[test]
     fn unreadable_argv_uses_the_short_name() {
         let found = steps("make", &[proc(21, 20, 900, "", "installer")]);
         assert_eq!(shape(&found), [(21, None, "installer")]);
@@ -417,8 +509,8 @@ mod tests {
 
     /// Scans at `now_secs` and feeds the result to the tracker.
     fn tick(t: &mut StepTracker, now_secs: i64, below: &[ProcRecord]) -> JobSteps {
-        let (jobs, steps) = scan(now_secs, "make", below);
-        t.tick(now_secs, &jobs, steps).remove(0)
+        let (snapshot, jobs, steps) = scan(now_secs, "make", below);
+        t.tick(&snapshot, &jobs, steps).remove(0)
     }
 
     fn done(steps: &JobSteps) -> Vec<(&str, usize, i64)> {
@@ -434,12 +526,20 @@ mod tests {
         let mut t = StepTracker::default();
         let long = proc(21, 20, 1000, "cc a.c", "cc");
         let short = proc(22, 20, 1005, "ld a.o", "ld");
-        tick(&mut t, 1005, &[long.clone(), short]);
-        let after = tick(&mut t, 1006, std::slice::from_ref(&long));
+        tick(&mut t, 1010, &[long.clone(), short]);
+        let after = tick(&mut t, 1011, std::slice::from_ref(&long));
         assert_eq!(after.running.len(), 1);
-        assert_eq!(done(&after), [("ld a.o", 1, 0)]);
-        let later = tick(&mut t, 1009, &[]);
-        assert_eq!(done(&later), [("cc a.c", 1, 6), ("ld a.o", 1, 0)]);
+        assert_eq!(done(&after), [("ld a.o", 1, 5)]);
+        let later = tick(&mut t, 1014, &[]);
+        assert_eq!(done(&later), [("cc a.c", 1, 11), ("ld a.o", 1, 5)]);
+    }
+
+    #[test]
+    fn a_step_that_exits_young_is_never_done() {
+        let mut t = StepTracker::default();
+        let short = proc(21, 20, 1000, "cc a.c", "cc");
+        assert!(tick(&mut t, 1004, &[short]).running.is_empty());
+        assert!(tick(&mut t, 1006, &[]).finished.is_empty());
     }
 
     #[test]
@@ -449,37 +549,49 @@ mod tests {
             proc(21, 20, 1000, "cc a.c", "cc"),
             proc(22, 20, 1002, "cc b.c", "cc"),
         ];
-        tick(&mut t, 1004, &both);
-        let after = tick(&mut t, 1005, &[]);
+        tick(&mut t, 1009, &both);
+        let after = tick(&mut t, 1010, &[]);
         assert_eq!(after.finished[0].program, "cc");
         assert_eq!(after.finished[0].count, 2);
-        assert_eq!(after.finished[0].secs, 4);
+        assert_eq!(after.finished[0].secs, 9);
     }
 
     #[test]
     fn a_reused_pid_finishes_the_old_step() {
         let mut t = StepTracker::default();
-        tick(&mut t, 1003, &[proc(21, 20, 1000, "cc a.c", "cc")]);
-        let after = tick(&mut t, 1004, &[proc(21, 20, 1004, "ld a.o", "ld")]);
+        tick(&mut t, 1008, &[proc(21, 20, 1000, "cc a.c", "cc")]);
+        let after = tick(&mut t, 1014, &[proc(21, 20, 1009, "ld a.o", "ld")]);
         assert_eq!(after.running[0].title, "ld a.o");
-        assert_eq!(done(&after), [("cc a.c", 1, 3)]);
+        assert_eq!(done(&after), [("cc a.c", 1, 8)]);
     }
 
     #[test]
     fn a_step_that_is_alive_but_hidden_is_not_done() {
         let mut t = StepTracker::default();
-        tick(&mut t, 1000, &[proc(21, 20, 1000, "cc a.c", "cc")]);
-        let hidden = tick(&mut t, 1001, &[proc(21, 20, 1000, "sh -c x", "sh")]);
+        tick(&mut t, 1005, &[proc(21, 20, 1000, "cc a.c", "cc")]);
+        let hidden = tick(&mut t, 1006, &[proc(21, 20, 1000, "sh -c x", "sh")]);
         assert!(hidden.finished.is_empty() && hidden.running.is_empty());
-        assert_eq!(done(&tick(&mut t, 1002, &[])), [("cc a.c", 1, 1)]);
+        assert_eq!(done(&tick(&mut t, 1007, &[])), [("cc a.c", 1, 6)]);
+    }
+
+    #[test]
+    fn a_step_that_leaves_the_job_is_done_only_once_it_exits() {
+        let mut t = StepTracker::default();
+        let mut step = proc(21, 20, 1000, "cc a.c", "cc");
+        tick(&mut t, 1005, std::slice::from_ref(&step));
+        (step.ppid, step.pgid, step.tty) = (1, 21, None);
+        let detached = tick(&mut t, 1008, std::slice::from_ref(&step));
+        assert!(detached.finished.is_empty() && detached.running.is_empty());
+        tick(&mut t, 1020, &[step]);
+        assert_eq!(done(&tick(&mut t, 1021, &[])), [("cc a.c", 1, 20)]);
     }
 
     #[test]
     fn a_gone_job_is_forgotten() {
         let mut t = StepTracker::default();
-        tick(&mut t, 1000, &[proc(21, 20, 1000, "cc a.c", "cc")]);
-        assert_eq!(tick(&mut t, 1001, &[]).finished.len(), 1);
-        t.tick(1002, &[], Vec::new());
-        assert!(tick(&mut t, 1003, &[]).finished.is_empty());
+        tick(&mut t, 1005, &[proc(21, 20, 1000, "cc a.c", "cc")]);
+        assert_eq!(tick(&mut t, 1006, &[]).finished.len(), 1);
+        t.tick(&Snapshot::default(), &[], Vec::new());
+        assert!(tick(&mut t, 1008, &[]).finished.is_empty());
     }
 }
