@@ -17,6 +17,7 @@ the code is [`docs/how-it-works.md`](docs/how-it-works.md).
 
 In `tw top`:
 
+- **Column names:** a dim row under the title line names `CPU (10 s)`, `state`, `phase` and `progress`.
 - **Each job** shows `working` (green), `quiet 47s` (dim), `paused` (yellow, stopped
   with Ctrl-Z) or `—` when it can't be measured, after a 10-second CPU sparkline:
   one cell per second, filling from left to right over a dim `░` background like the
@@ -50,6 +51,24 @@ one-liner code, which keeps most passwords and tokens off the screen. The detail
 panel's command line hides every flag value as `•••`. A secret typed as a plain
 word (`redis-cli AUTH secret`, `vault login secret`) or as the last part of a web
 address (a Slack webhook) can still show; see `BACKLOG.md`.
+
+## Download
+
+Each release has one program that runs on both Apple silicon and Intel Macs
+(macOS only). In Terminal:
+
+```sh
+curl -LO https://github.com/philtcb/process_tracker/releases/latest/download/tw-v0.1.0-macos-universal.tar.gz
+tar -xzf tw-v0.1.0-macos-universal.tar.gz
+sudo mv tw-v0.1.0-macos-universal/tw /usr/local/bin/
+tw top
+```
+
+The program isn't signed by Apple. Downloading it with `curl` as above avoids the
+"can't be opened" warning; if you downloaded it in a browser instead, run
+`xattr -d com.apple.quarantine tw` on it once.
+
+To build it yourself instead, follow the next section.
 
 ## Build and run
 
@@ -138,3 +157,7 @@ cargo fmt --check
 | `STATE.md`, `BACKLOG.md`, `DECISIONS.md` | Where the project stands, open work, and why things are the way they are |
 
 `tw` never uses the network.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

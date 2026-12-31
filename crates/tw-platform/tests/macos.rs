@@ -124,7 +124,7 @@ fn a_finished_step_stays_beside_the_running_ones() {
         };
         tw_core::top_lines(&view, 120, 40)
             .into_iter()
-            .skip(2)
+            .skip(3)
             .map(|line| line.into_iter().map(|s| s.text).collect())
             .collect()
     };

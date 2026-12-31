@@ -375,11 +375,12 @@ mod tests {
 
     #[test]
     fn draws_header_and_rows() {
-        let rows = screen(40, 4, &[job("npm install", 7), job("a.py", 754)]);
+        let rows = screen(40, 5, &[job("npm install", 7), job("a.py", 754)]);
         assert_eq!(rows[0], "tw top · 2 jobs · q to quit");
-        assert_eq!(rows[1], "npm install   0:07  —  ttys003");
-        assert_eq!(rows[2], "a.py         12:34  —  ttys003");
-        assert_eq!(rows[3], "");
+        assert_eq!(rows[1], "                    state");
+        assert_eq!(rows[2], "npm install   0:07  —      ttys003");
+        assert_eq!(rows[3], "a.py         12:34  —      ttys003");
+        assert_eq!(rows[4], "");
     }
 
     #[test]
@@ -425,12 +426,12 @@ mod tests {
     #[test]
     fn wide_titles_line_up_on_the_terminal() {
         let jobs = [job("漢字 👨‍👩‍👧", 7), job("abc", 754)];
-        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 4)).unwrap();
         terminal.draw(|f| draw(f, &view(&jobs))).unwrap();
         let buffer = terminal.backend().buffer();
         let tty_column = |y| (0..40).find(|&x| buffer[(x, y)].symbol() == "y");
-        assert!(tty_column(1).is_some());
-        assert_eq!(tty_column(1), tty_column(2));
+        assert!(tty_column(2).is_some());
+        assert_eq!(tty_column(2), tty_column(3));
     }
 
     #[test]
