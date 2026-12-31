@@ -1,14 +1,14 @@
 # process_tracker — State
 
 ## Now
-- The current `tw ls` and `tw top` are being launched (`crates/tw/src/main.rs:13`, `:14`).
+- `tw` v0.1.0 is launched, with `tw ls` and `tw top` for macOS (`crates/tw/src/main.rs:13`, `:14`).
 
 ## Landed
+- v0.1.0 is released under MIT (`Cargo.toml:8`) by `.github/workflows/release.yml:31`: https://github.com/philtcb/process_tracker/releases/tag/v0.1.0
 - `tw ls` lists terminal jobs, and `tw top` shows their child steps, once 5 seconds old (`crates/tw-core/src/select.rs:10`, `crates/tw-core/src/steps.rs:147`).
-- Titles hide one-liner code, flag values and attached URL logins (`crates/tw-core/src/unwrap.rs:32`, `:552`); `tw top` refuses a non-terminal (`crates/tw/src/top.rs:161`).
-- Each job title has its own colour (`crates/tw/src/top.rs:37`); rows show phase, CPU sparkline and real read progress (`crates/tw-core/src/activity.rs:87`, `:167`, `crates/tw-core/src/view.rs:662`).
-- `tw top` picks, folds and shows a raw tree (`crates/tw/src/top.rs:92`); its details panel masks command lines (`crates/tw-core/src/command.rs:10`).
+- `tw top` names its columns in a dim row; rows show phase, CPU sparkline and real read progress (`crates/tw-core/src/view.rs:675`, `crates/tw-core/src/activity.rs:87`, `:167`).
+- Titles drop attached URL logins (`crates/tw-core/src/unwrap.rs:552`); the details panel masks command lines (`crates/tw-core/src/command.rs:10`).
 - Cheap refreshes: command lines are read only near terminals (`crates/tw-platform/src/lib.rs:135`).
 
 ## Next
-- Launch the current tool today; then functional features in `DECISIONS.md` order; title-secret items stay in `BACKLOG.md` (B21, B24–B27).
+- Start the functional features in `DECISIONS.md` order; the likely next focus, awaiting the owner's approval, is a macOS menu-bar widget and an MCP tool for agents.
