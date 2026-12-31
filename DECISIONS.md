@@ -121,3 +121,11 @@ adapters last.
 [verified: the two commands at `crates/tw/src/main.rs:13`, `:14`; the open items at `BACKLOG.md:79`,
 `:88`, `:91`, `:94`, `:97`; the order at `DECISIONS.md:71`; the launch and its timing are the
 owner's choice]
+
+### Releases come only from `v*` tags: the workflow creates them and the owner pushes the tag (owner, 2026-12-31)
+A pushed `v*` tag runs the release workflow, which tests, builds one universal macOS program and
+creates the release; releases are not created by hand. The owner pushes tags from their Mac, because
+cloud sessions cannot: the git proxy refuses tag pushes and the tag-ref API answers 403. The program
+is not Apple-signed, so the README directs users to download it with `curl`.
+[verified: `.github/workflows/release.yml:4`, `:31`, `README.md:45`, `:51`; the refusals are from the
+launch session's push output and API response; run 52922034999 published v0.1.0]
